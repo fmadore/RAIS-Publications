@@ -4,6 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    assignees: [fmadore]
     groups:
       actions:
         patterns: ["*"]
@@ -17,6 +18,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    assignees: [fmadore]
     groups:
       python:
         patterns: ["*"]
