@@ -3,25 +3,28 @@ RAIS publications is licensed under GPL-3.0-or-later (see LICENSE).
 Ported code
 -----------
 
-web/assets/js/semantic-map.js, entity-graph.js and entity-graph-ui.js are
+web/assets/js/semantic-map.js, entity-graph.js, graph-map.js and widgets.js are
 adapted from DREVisualizations (Africa Multiple Cluster of Excellence,
 University of Bayreuth; GPL-3.0-or-later): asset/js/semantic-map.js,
-asset/js/entity-graph.js, asset/js/entity-graph-ui.js. web/assets/js/rv-shim.js
-re-implements the subset of its dashboard-core.js helpers they call
+asset/js/entity-graph.js, asset/js/entity-graph-ui.js. web/assets/js/core.js and
+rv-shim.js re-implement the subset of its dashboard-core.js helpers they call
 (ns.graphStep is copied from asset/js/core/graph-walk.js). The embedding
 contract in rais/embeddings.py follows its tools/embeddings/build_embeddings.py
 and docs/SEMANTIC_EMBEDDINGS.md; the EP3 parsing in rais/ep3.py follows
 MongoDB2OmekaS clients/publications/ep3.py.
 
-Self-hosted browser libraries (unmodified, vendored by scripts/vendor_libs.py
-from the npm registry after checking each tarball's sha512 integrity)
+Self-hosted browser libraries (from the npm registry; every tarball is checked
+against its sha512 integrity, by scripts/vendor_libs.py or by npm ci)
 ---------------------------------------------------------------------
 
-Apache ECharts 6.1.0
-  Files: web/vendor/echarts.min.js
+Apache ECharts 6.1.0 — CUSTOM BUNDLE
+  Files: web/vendor/echarts.custom.min.js
+  Unmodified sources, but only the parts listed in scripts/echarts.entry.mjs,
+  bundled and minified by esbuild (npm run vendor:echarts). It includes ZRender
+  and tslib; their notices are kept at the end of the file.
   License: Apache-2.0 — web/vendor/echarts.LICENSE.txt, web/vendor/echarts.NOTICE.txt
   Project: https://echarts.apache.org/
-  SHA-256 echarts.min.js  b66b25aeb4df84e33199dc21694014d336d222cbd9deb0e5a7c14bd6aa0d0fd0
+  SHA-256 echarts.custom.min.js  8abed0311b73128d1ba795074441d07ec82658966ab6e508d2ae7050d64e63a0
 
 MapLibre GL JS 6.14.0 — RENAMED
   Files: web/vendor/maplibre-gl.js (dist/maplibre-gl.mjs),

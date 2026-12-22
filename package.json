@@ -1,0 +1,21 @@
+{
+  "name": "rais-publications-web",
+  "private": true,
+  "description": "Development tools for web/: linting, tests and the ECharts bundle. The site itself needs no npm package at run time.",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "lint": "eslint .",
+    "test": "node --test \"tests/js/*.test.mjs\"",
+    "test:e2e": "playwright test",
+    "vendor:echarts": "esbuild scripts/echarts.entry.mjs --bundle --minify --target=es2020 --legal-comments=eof --outfile=web/vendor/echarts.custom.min.js"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.63.0",
+    "echarts": "6.1.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
+  }
+}

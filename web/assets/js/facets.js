@@ -9,28 +9,28 @@
  *   ?author=Kühl, Niklas   "Family, Given" or "Given Family"
  *   ?cluster=3             topic number as shown in the Topic list (1-based)
  *
- * Page-mode parameters (theme, embed, controls, header, colour) are kept
- * untouched when the facets rewrite the URL.
+ * A preset that matches nothing is ignored, and the bar says so: showing
+ * every publication without a word would pass for the filtered view.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 (function () {
     'use strict';
 
-    var ns = window.RV;
-    var el = ns.el;
+    var ns = window.RV = window.RV || {};
+    var URL_KEYS = ['year', 'years', 'type', 'keyword', 'author', 'cluster', 'topic'];
 
-    function resolveLabel(list, value, alternatives) {
-        if (!value) return null;
+    /* -- state, without the page (tests/js) -- */
+
+    function resolveLabel(list, value, formsOf) {
         var q = ns.fold(value).trim();
+        if (!q) return null;
         for (var i = 0; i < list.length; i++) {
-            var forms = alternatives ? alternatives(list[i]) : [list[i].label];
-            for (var j = 0; j < forms.length; j++) {
-                if (ns.fold(forms[j]) === q) return i;
-            }
+            if (formsOf(list[i]).some(function (form) { return ns.fold(form) === q; })) return i;
         }
         return null;
     }
+    function labelOnly(item) { return [item.label]; }
     function keywordForms(keyword) {
         // The label, the label without its "(ACRONYM)", the acronym, and
         // every spelling the build merged into it.
@@ -40,300 +40,322 @@
         return forms;
     }
     function authorForms(author) {
-        var parts = author.label.split(', ');
-        return parts.length === 2 ? [author.label, parts[1] + ' ' + parts[0]] : [author.label];
+        var forms = [];
+        [author.label].concat(author.variants || []).forEach(function (name) {
+            var parts = name.split(', ');
+            forms.push(name);
+            if (parts.length === 2) forms.push(parts[1] + ' ' + parts[0]);
+        });
+        return forms;
     }
 
-    /**
-     * @param {HTMLElement} host   where the bar is drawn
-     * @param {Object} data        publications.json
-     * @param {Object} options     { onChange(state), noun }
-     */
-    function create(host, data, options) {
-        options = options || {};
-        var pubs = data.publications;
-        var years = pubs.map(function (p) { return p.year; }).filter(Boolean);
-        var minYear = Math.min.apply(null, years);
-        var maxYear = Math.max.apply(null, years);
-        var hasClusters = !!(data.clusters && data.clusters.length);
-        var listeners = [];
-        if (options.onChange) listeners.push(options.onChange);
+    function yearSpan(data) {
+        var years = data.publications.map(function (p) { return p.year; }).filter(Boolean);
+        return { min: Math.min.apply(null, years), max: Math.max.apply(null, years) };
+    }
+    function emptyState(data) {
+        var span = yearSpan(data);
+        return { from: span.min, to: span.max, types: [], keyword: null, author: null, cluster: null };
+    }
 
-        var state = { from: minYear, to: maxYear, types: [], keyword: null, author: null, cluster: null };
+    /** URL parameters → { state, problems: [sentence] } */
+    function parse(params, data) {
+        var span = yearSpan(data);
+        var state = emptyState(data);
+        var problems = [];
 
-        /* -- read the URL -- */
-        var params = ns.params;
         var year = params.get('year') || params.get('years');
         if (year) {
             var m = /^(\d{4})(?:\s*[-–:]\s*(\d{4}))?$/.exec(year.trim());
-            if (m) {
-                state.from = Math.max(minYear, Math.min(Number(m[1]), maxYear));
-                state.to = Math.max(state.from, Math.min(Number(m[2] || m[1]), maxYear));
+            var from = m && Math.min(Number(m[1]), Number(m[2] || m[1]));
+            var to = m && Math.max(Number(m[1]), Number(m[2] || m[1]));
+            if (!m || to < span.min || from > span.max) problems.push('No publications for the year “' + year + '”.');
+            else {
+                state.from = Math.max(span.min, from);
+                state.to = Math.min(span.max, to);
             }
         }
         (params.get('type') || '').split(',').forEach(function (value) {
             value = value.trim();
             if (!value) return;
-            var code = data.typeCodes.filter(function (c) {
+            var code = Object.keys(data.types).filter(function (c) {
                 return c === value.toLowerCase() || ns.fold(data.types[c]) === ns.fold(value);
             })[0];
-            if (code && state.types.indexOf(code) === -1) state.types.push(code);
+            if (!code) problems.push('No publication type “' + value + '”.');
+            else if (state.types.indexOf(code) === -1) state.types.push(code);
         });
-        state.keyword = resolveLabel(data.keywords, params.get('keyword'), keywordForms);
-        state.author = resolveLabel(data.authors, params.get('author'), authorForms);
-        var cluster = params.get('cluster') || params.get('topic');
-        if (hasClusters && cluster) {
-            var n = Number(cluster);
-            if (Number.isInteger(n) && n >= 1 && n <= data.clusters.length) state.cluster = n - 1;
-            else {
-                var byLabel = resolveLabel(data.clusters, cluster);
-                if (byLabel != null) state.cluster = data.clusters[byLabel].id;
-            }
+        [['keyword', data.keywords, keywordForms], ['author', data.authors, authorForms]].forEach(function (facet) {
+            var value = params.get(facet[0]);
+            if (!value) return;
+            state[facet[0]] = resolveLabel(facet[1], value, facet[2]);
+            if (state[facet[0]] == null) problems.push('No ' + facet[0] + ' “' + value + '”.');
+        });
+        var topic = params.get('cluster') || params.get('topic');
+        if (topic) {
+            var clusters = data.clusters || [];
+            var hit = clusters.filter(function (c) { return String(c.id + 1) === topic.trim(); })[0]
+                || clusters[resolveLabel(clusters, topic, labelOnly)];
+            if (hit) state.cluster = hit.id; else problems.push('No topic “' + topic + '”.');
+        }
+        return { state: state, problems: problems };
+    }
+
+    /** State → URL parameters; null drops one. */
+    function serialise(state, data) {
+        var span = yearSpan(data);
+        var out = {};
+        URL_KEYS.forEach(function (k) { out[k] = null; });
+        if (state.from !== span.min || state.to !== span.max) {
+            out.year = state.from === state.to ? String(state.from) : state.from + '-' + state.to;
+        }
+        if (state.types.length) out.type = state.types.join(',');
+        if (state.keyword != null) out.keyword = data.keywords[state.keyword].label;
+        if (state.author != null) out.author = data.authors[state.author].label;
+        if (state.cluster != null) out.cluster = String(state.cluster + 1);
+        return out;
+    }
+
+    function matches(state, p) {
+        return !(p.year && (p.year < state.from || p.year > state.to))
+            && (!state.types.length || state.types.indexOf(p.type) !== -1)
+            && (state.keyword == null || p.keywords.indexOf(state.keyword) !== -1)
+            && (state.author == null || p.authors.indexOf(state.author) !== -1)
+            && (state.cluster == null || p.cluster === state.cluster);
+    }
+
+    /* -- the bar -- */
+
+    function option(value, text) {
+        var o = ns.el('option', null, text);
+        o.value = String(value);
+        return o;
+    }
+
+    /**
+     * @param {HTMLElement} host   where the bar is drawn
+     * @param {Object} data        publications.json
+     * @param {Object} options     { embedHeight }
+     */
+    function create(host, data, options) {
+        var el = ns.el;
+        var pubs = data.publications;
+        var span = yearSpan(data);
+        var hasClusters = !!(data.clusters && data.clusters.length);
+        var listeners = [];
+        var preset = parse(ns.params, data);
+        var state = preset.state;
+
+        function test(p) { return matches(state, p); }
+        function activeCount() {
+            return (state.from !== span.min || state.to !== span.max ? 1 : 0) + (state.types.length ? 1 : 0)
+                + ['keyword', 'author', 'cluster'].filter(function (k) { return state[k] != null; }).length;
         }
 
-        function matches(p) {
-            if (p.year && (p.year < state.from || p.year > state.to)) return false;
-            if (state.types.length && state.types.indexOf(p.type) === -1) return false;
-            if (state.keyword != null && p.keywords.indexOf(state.keyword) === -1) return false;
-            if (state.author != null && p.authors.indexOf(state.author) === -1) return false;
-            if (state.cluster != null && p.cluster !== state.cluster) return false;
-            return true;
-        }
-        function active() {
-            return state.from !== minYear || state.to !== maxYear || state.types.length > 0
-                || state.keyword != null || state.author != null || state.cluster != null;
-        }
-        function writeUrl() {
-            var out = new URLSearchParams(window.location.search);
-            ['year', 'years', 'type', 'keyword', 'author', 'cluster', 'topic'].forEach(function (k) { out.delete(k); });
-            if (state.from !== minYear || state.to !== maxYear) {
-                out.set('year', state.from === state.to ? String(state.from) : state.from + '-' + state.to);
-            }
-            if (state.types.length) out.set('type', state.types.join(','));
-            if (state.keyword != null) out.set('keyword', data.keywords[state.keyword].label);
-            if (state.author != null) out.set('author', data.authors[state.author].label);
-            if (state.cluster != null) out.set('cluster', String(state.cluster + 1));
-            var qs = out.toString();
-            try {
-                window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
-            } catch (e) { /* sandboxed frame */ }
-        }
-
-        /* -- draw the bar -- */
         var bar = el('form', 'facets');
         bar.setAttribute('role', 'search');
         bar.setAttribute('aria-label', 'Filter the publications');
         bar.addEventListener('submit', function (ev) { ev.preventDefault(); });
+        var fields = el('div', 'facet-fields');
+        fields.id = 'facet-fields';
+        bar.appendChild(fields);
 
         function field(label, control) {
             var wrap = el('label', 'facet');
             wrap.appendChild(el('span', null, label));
             wrap.appendChild(control);
+            fields.appendChild(wrap);
             return wrap;
         }
-        function yearSelect(value, label) {
+
+        function yearSelect(label) {
             var s = el('select');
             s.setAttribute('aria-label', label);
-            for (var y = minYear; y <= maxYear; y++) {
-                var o = el('option', null, String(y));
-                o.value = String(y);
-                s.appendChild(o);
-            }
-            s.value = String(value);
+            for (var y = span.min; y <= span.max; y++) s.appendChild(option(y, String(y)));
             return s;
         }
-
-        var yearsWrap = el('div', 'facet');
-        yearsWrap.appendChild(el('span', null, 'Years'));
+        var years = el('div', 'facet');
         var yearRow = el('div', 'facet-years');
-        var fromSel = yearSelect(state.from, 'From year');
-        var toSel = yearSelect(state.to, 'To year');
-        yearRow.appendChild(fromSel);
-        yearRow.appendChild(el('span', null, '–'));
-        yearRow.appendChild(toSel);
-        yearsWrap.appendChild(yearRow);
-        bar.appendChild(yearsWrap);
+        var fromSel = yearSelect('From year');
+        var toSel = yearSelect('To year');
+        [fromSel, el('span', null, '–'), toSel].forEach(function (node) { yearRow.appendChild(node); });
+        years.appendChild(el('span', null, 'Years'));
+        years.appendChild(yearRow);
+        fields.appendChild(years);
 
         var typeSel = el('select');
-        function fillTypes() {
-            ns.setChildren(typeSel);
-            var all = el('option', null, 'All types');
-            all.value = '';
-            typeSel.appendChild(all);
-            if (state.types.length > 1) {
-                var multi = el('option', null, state.types.length + ' types');
-                multi.value = '*';
-                typeSel.appendChild(multi);
-            }
-            data.typeCodes.forEach(function (code) {
-                var count = pubs.filter(function (p) { return p.type === code; }).length;
-                var o = el('option', null, data.types[code] + ' (' + count + ')');
-                o.value = code;
-                typeSel.appendChild(o);
-            });
-            typeSel.value = state.types.length > 1 ? '*' : (state.types[0] || '');
-        }
-        fillTypes();
-        bar.appendChild(field('Type', typeSel));
+        typeSel.appendChild(option('', 'All types'));
+        data.typeCodes.forEach(function (code) {
+            var n = pubs.filter(function (p) { return p.type === code; }).length;
+            typeSel.appendChild(option(code, data.types[code] + ' (' + n + ')'));
+        });
+        // Several types can only come from the URL; the list then says so.
+        var severalTypes = option('*', '');
+        field('Type', typeSel);
 
-        var listSeq = ns._facetSeq = (ns._facetSeq || 0) + 1;
-        function datalistInput(id, items, value, placeholder) {
+        function lookup(key, label, list, formsOf) {
             var input = el('input');
             input.type = 'search';
-            input.placeholder = placeholder;
+            input.placeholder = 'Any ' + key;
             input.autocomplete = 'off';
-            input.setAttribute('list', id);
-            var list = el('datalist');
-            list.id = id;
-            items.forEach(function (item) {
-                var o = el('option');
-                o.value = item.label;
-                o.label = item.count + (item.count === 1 ? ' publication' : ' publications');
-                list.appendChild(o);
+            input.setAttribute('list', 'facet-' + key);
+            var choices = el('datalist');
+            choices.id = 'facet-' + key;
+            list.forEach(function (item) {
+                var o = option(item.label);
+                o.label = ns.plural(item.count, 'publication', 'publications');
+                choices.appendChild(o);
             });
-            input.value = value == null ? '' : items[value].label;
-            bar.appendChild(list);
+            fields.appendChild(choices);
+            field(label, input);
+            function commit(index) {
+                if (state[key] === index) return;
+                state[key] = index;
+                changed();
+            }
+            // Picking a datalist entry fires `input` with the whole label.
+            // Nothing shorter counts yet: "AI" may be on its way to "AI ethics".
+            input.addEventListener('input', function () {
+                if (!input.value.trim()) {
+                    commit(null);
+                    sync();
+                } else {
+                    var index = resolveLabel(list, input.value, labelOnly);
+                    if (index != null) commit(index);
+                }
+            });
+            input.addEventListener('change', function () {
+                var text = input.value.trim();
+                var index = resolveLabel(list, text, formsOf);
+                commit(index);
+                sync();
+                if (text && index == null) {
+                    // Keep the text to correct, and say why nothing is filtered.
+                    input.value = text;
+                    input.setAttribute('aria-invalid', 'true');
+                    complain(['No ' + key + ' “' + text + '”.']);
+                }
+            });
             return input;
         }
-        var keywordInput = datalistInput('facet-kw-' + listSeq, data.keywords, state.keyword, 'Any keyword');
-        bar.appendChild(field('Keyword', keywordInput));
-        var authorInput = datalistInput('facet-au-' + listSeq, data.authors, state.author, 'Any author');
-        bar.appendChild(field('Author', authorInput));
+        var keywordInput = lookup('keyword', 'Keyword', data.keywords, keywordForms);
+        var authorInput = lookup('author', 'Author', data.authors, authorForms);
 
         var clusterSel = null;
         if (hasClusters) {
             clusterSel = el('select');
-            var any = el('option', null, 'All topics');
-            any.value = '';
-            clusterSel.appendChild(any);
+            clusterSel.appendChild(option('', 'All topics'));
             data.clusters.forEach(function (c) {
-                var o = el('option', null, (c.id + 1) + '. ' + ns.truncateLabel(c.label, 48) + ' (' + c.size + ')');
-                o.value = String(c.id);
-                clusterSel.appendChild(o);
+                clusterSel.appendChild(option(c.id, (c.id + 1) + '. ' + ns.truncateLabel(c.label, 48) + ' (' + c.size + ')'));
             });
-            clusterSel.value = state.cluster == null ? '' : String(state.cluster);
-            var topicField = field('Topic', clusterSel);
-            topicField.title = 'Groups of similar publications on the semantic map, named after their most distinctive keywords';
-            bar.appendChild(topicField);
+            field('Topic', clusterSel).title = 'Groups of similar publications on the semantic map, named after their most distinctive keywords';
         }
 
         var actions = el('div', 'facet-actions');
+        // Only shown on a narrow page, where the fields fold away.
+        var toggle = el('button', 'btn facet-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-controls', fields.id);
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', function () {
+            toggle.setAttribute('aria-expanded', String(bar.classList.toggle('is-open')));
+        });
         var count = el('span', 'facet-count');
         count.setAttribute('aria-live', 'polite');
         var reset = el('button', 'btn', 'Reset');
         reset.type = 'button';
         var embed = el('button', 'btn', 'Copy embed code');
         embed.type = 'button';
-        embed.title = 'Copy an iframe snippet for this view, with the current filters';
-        actions.appendChild(count);
-        actions.appendChild(reset);
-        actions.appendChild(embed);
-        var fullscreen = ns.fullscreenButton();
-        if (fullscreen) actions.appendChild(fullscreen);
+        embed.title = 'Copy an iframe snippet for this view, with its filters, colours and selection';
+        [toggle, count, reset, embed, ns.fullscreenButton()].forEach(function (node) { if (node) actions.appendChild(node); });
         bar.appendChild(actions);
+        var problem = el('p', 'facet-problem');
+        problem.setAttribute('role', 'status');
+        bar.appendChild(problem);
         host.appendChild(bar);
 
+        function complain(sentences) {
+            problem.hidden = !sentences.length;
+            problem.textContent = sentences.length ? sentences.join(' ') + ' That filter is not applied.' : '';
+        }
+        /** Bring every control in line with the state. */
         function sync() {
             fromSel.value = String(state.from);
             toSel.value = String(state.to);
-            fillTypes();
-            keywordInput.value = state.keyword == null ? '' : data.keywords[state.keyword].label;
-            authorInput.value = state.author == null ? '' : data.authors[state.author].label;
+            if (state.types.length > 1) {
+                severalTypes.textContent = state.types.length + ' types';
+                typeSel.insertBefore(severalTypes, typeSel.options[1]);
+                typeSel.value = '*';
+            } else {
+                if (severalTypes.parentNode) typeSel.removeChild(severalTypes);
+                typeSel.value = state.types[0] || '';
+            }
+            [[keywordInput, data.keywords, state.keyword], [authorInput, data.authors, state.author]].forEach(function (x) {
+                x[0].value = x[2] == null ? '' : x[1][x[2]].label;
+                x[0].removeAttribute('aria-invalid');
+            });
             if (clusterSel) clusterSel.value = state.cluster == null ? '' : String(state.cluster);
+            var active = activeCount();
+            var n = pubs.filter(test).length;
+            count.textContent = (active ? n + ' of ' : '') + ns.plural(pubs.length, 'publication', 'publications');
+            toggle.textContent = 'Filters' + (active ? ' (' + active + ')' : '');
+            reset.disabled = !active;
+            complain([]);
         }
         function changed() {
-            writeUrl();
-            var n = pubs.filter(matches).length;
-            count.textContent = n === pubs.length
-                ? ns.plural(n, '', 'publication', 'publications', true)
-                : n + ' of ' + ns.plural(pubs.length, '', 'publication', 'publications', true);
-            reset.disabled = !active();
-            listeners.forEach(function (fn) { fn(api); });
+            ns.setParams(serialise(state, data));
+            sync();
+            listeners.forEach(function (fn) { fn(); });
         }
+        function set(patch) {
+            Object.keys(patch).forEach(function (k) { state[k] = patch[k]; });
+            changed();
+        }
+        function resetAll() { set(emptyState(data)); }
 
         fromSel.addEventListener('change', function () {
-            state.from = Number(fromSel.value);
-            if (state.to < state.from) state.to = state.from;
-            sync();
-            changed();
+            var from = Number(fromSel.value);
+            set({ from: from, to: Math.max(from, state.to) });
         });
         toSel.addEventListener('change', function () {
-            state.to = Number(toSel.value);
-            if (state.from > state.to) state.from = state.to;
-            sync();
-            changed();
+            var to = Number(toSel.value);
+            set({ from: Math.min(to, state.from), to: to });
         });
         typeSel.addEventListener('change', function () {
-            if (typeSel.value === '*') return;
-            state.types = typeSel.value ? [typeSel.value] : [];
-            sync();
-            changed();
+            if (typeSel.value !== '*') set({ types: typeSel.value ? [typeSel.value] : [] });
         });
-        function wireLookup(input, list, key, alternatives) {
-            function commit() {
-                var value = input.value.trim();
-                var index = value ? resolveLabel(list, value, alternatives) : null;
-                input.setAttribute('aria-invalid', value && index == null ? 'true' : 'false');
-                input.style.borderColor = value && index == null ? ns.COLORS[7] : '';
-                if (value && index == null) return;
-                if (state[key] === index) return;
-                state[key] = index;
-                changed();
-            }
-            input.addEventListener('change', commit);
-            // Picking a datalist entry fires `input` with the full value.
-            input.addEventListener('input', function () {
-                if (resolveLabel(list, input.value, alternatives) != null || input.value === '') commit();
-            });
-        }
-        wireLookup(keywordInput, data.keywords, 'keyword', keywordForms);
-        wireLookup(authorInput, data.authors, 'author', authorForms);
         if (clusterSel) {
             clusterSel.addEventListener('change', function () {
-                state.cluster = clusterSel.value === '' ? null : Number(clusterSel.value);
-                changed();
+                set({ cluster: clusterSel.value === '' ? null : Number(clusterSel.value) });
             });
         }
-        reset.addEventListener('click', function () {
-            state.from = minYear;
-            state.to = maxYear;
-            state.types = [];
-            state.keyword = state.author = state.cluster = null;
-            sync();
-            changed();
-        });
+        reset.addEventListener('click', resetAll);
         embed.addEventListener('click', function () {
-            var url = new URL(window.location.href);
-            url.searchParams.delete('embed');
-            var snippet = ns.embedSnippet(url.href, document.title, options.embedHeight || 900);
-            ns.copyToClipboard(snippet).then(function () {
-                embed.textContent = 'Copied';
-                setTimeout(function () { embed.textContent = 'Copy embed code'; }, 2000);
-            });
+            var snippet = ns.embedSnippet(ns.pageUrl(), document.title, options.embedHeight);
+            ns.copyToClipboard(snippet).then(function () { embed.textContent = 'Copied'; }, function () { embed.textContent = 'Copy failed'; })
+                .then(function () { setTimeout(function () { embed.textContent = 'Copy embed code'; }, 2000); });
         });
 
-        var api = {
+        sync();
+        complain(preset.problems);
+        if (preset.problems.length) console.warn('RAIS publications: ' + preset.problems.join(' '));
+
+        return {
             state: state,
-            matches: matches,
-            active: active,
+            matches: test,
             /** Publications matching every facet. */
-            filtered: function () { return pubs.filter(matches); },
-            /** Set facets programmatically, e.g. from a chart click. */
-            set: function (patch) {
-                Object.keys(patch).forEach(function (k) { state[k] = patch[k]; });
-                if (state.from > state.to) state.to = state.from;
-                sync();
-                changed();
+            filtered: function () { return pubs.filter(test); },
+            /** Set facets, e.g. from a chart click. */
+            set: set,
+            /** Set one facet, or clear it when it already has that value. */
+            toggle: function (key, value) {
+                var patch = {};
+                patch[key] = state[key] === value ? null : value;
+                set(patch);
             },
+            reset: resetAll,
             onChange: function (fn) { listeners.push(fn); }
         };
-        // First count, without notifying: pages render after create().
-        var initial = listeners;
-        listeners = [];
-        changed();
-        listeners = initial;
-        return api;
     }
 
-    ns.facets = { create: create };
+    ns.facets = { create: create, parse: parse, serialise: serialise, matches: matches };
 })();

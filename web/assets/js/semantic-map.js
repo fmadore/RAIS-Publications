@@ -6,7 +6,7 @@
  * the record list as the text alternative. Added here: the shared facet bar
  * (non-matching publications stay on the map as grey context), a detail
  * panel with each publication's nearest neighbours in the embedding space,
- * and ?color=type|cluster.
+ * a keyboard walk, and ?color=type|cluster and ?select=<ERef id>.
  *
  * Copyright (C) the DREVisualizations authors and contributors.
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,462 +15,357 @@
     'use strict';
 
     var ns = window.RV;
-    if (!ns) return;
-    var node = ns.el;
+    var el = ns.el;
+    var ui = ns.ui;
+    var NO_TOPIC = -1;
+    var CONTEXT = 'Outside the current filter';
 
+    /* -- what a colour stands for: a publication type or a topic -- */
     function groupKey(item, mode) { return mode === 'cluster' ? String(item.cluster) : item.type; }
-
     function groupOrder(mode) {
         return mode === 'cluster'
-            ? ns.data.clusters.map(function (c) { return String(c.id); })
-            : ns.data.typeCodes.slice();
+            ? ns.data.clusters.map(function (c) { return String(c.id); }).concat(String(NO_TOPIC))
+            : ns.data.typeCodes;
     }
     function groupName(key, mode) {
-        return mode === 'cluster' ? (Number(key) + 1) + '. ' + ns.clusterLabel(Number(key)) : ns.data.types[key];
+        if (mode !== 'cluster') return ns.data.types[key];
+        return Number(key) === NO_TOPIC ? 'No topic' : (Number(key) + 1) + '. ' + ns.clusterLabel(Number(key));
     }
-    function groupColor(key, mode) {
-        return mode === 'cluster' ? ns.clusterColor(Number(key)) : ns.typeColor(key);
+    function groupTitle(key, mode) {
+        if (mode !== 'cluster') return undefined;
+        var topic = ns.data.clusters.filter(function (c) { return String(c.id) === key; })[0];
+        return topic ? topic.terms.join(' · ') : 'Too little description to place these publications in a topic';
+    }
+    function groupColor(key, mode) { return mode === 'cluster' ? ns.clusterColor(Number(key)) : ns.typeColor(key); }
+
+    /** Matching items by group, in legend order: [{ key, items }] */
+    function grouped(items, mode) {
+        return groupOrder(mode).map(function (key) {
+            return { key: key, items: items.filter(function (item) { return item.matches && groupKey(item, mode) === key; }) };
+        }).filter(function (g) { return g.items.length; });
     }
 
-    function point(item, faint) {
-        return { value: [item.x, item.y], index: item.index, lowSignal: faint };
-    }
-
-    function seriesFor(items, mode, selected) {
-        var series = [];
-        var groups = {};
-        var rest = [];
-        items.forEach(function (item) {
-            if (!item.matches) { rest.push(item); return; }
-            var key = groupKey(item, mode);
-            (groups[key] = groups[key] || []).push(item);
-        });
-        // Context first, so the coloured points draw on top of it.
-        if (rest.length) {
-            series.push({
-                name: 'Outside the current filter',
-                type: 'scatter',
-                symbolSize: 6,
-                itemStyle: { color: ns.THEME.muted, opacity: 0.22 },
-                emphasis: { disabled: true },
-                data: rest.map(function (item) { return point(item, false); })
-            });
+    function seriesFor(items, mode, selected, focused) {
+        function data(list) { return list.map(function (item) { return { value: [item.x, item.y], index: item.index }; }); }
+        function ring(item, color, size) {
+            return {
+                type: 'scatter', symbolSize: size, silent: true, z: 10,
+                itemStyle: { color: 'transparent', borderColor: color, borderWidth: 2.5 },
+                data: data([item])
+            };
         }
-        groupOrder(mode).forEach(function (key) {
-            var rows = groups[key];
-            if (!rows) return;
-            var name = groupName(key, mode);
-            var color = groupColor(key, mode);
-            // Faint low-signal points get a series of their own (a per-point
-            // opacity would be lost past largeThreshold); both share the
-            // group's name, so the legend toggles them as one.
+        // Context first, so the coloured points draw on top of it.
+        var series = [{
+            name: CONTEXT,
+            type: 'scatter',
+            symbolSize: 6,
+            itemStyle: { color: ns.THEME.muted, opacity: 0.22 },
+            emphasis: { disabled: true },
+            data: data(items.filter(function (item) { return !item.matches; }))
+        }];
+        grouped(items, mode).forEach(function (group) {
+            // Pale low-signal points are a series of their own; both share
+            // the group's name, so the legend toggles them as one.
             [false, true].forEach(function (faint) {
-                var subset = rows.filter(function (item) { return !!item.lowSignal === faint; });
-                if (!subset.length) return;
                 series.push({
-                    name: name,
+                    name: group.key,
                     type: 'scatter',
                     symbolSize: 10,
-                    itemStyle: { color: color, opacity: faint ? 0.3 : 0.85, borderColor: ns.THEME.surface, borderWidth: 1 },
+                    itemStyle: { color: groupColor(group.key, mode), opacity: faint ? 0.35 : 0.85, borderColor: ns.THEME.surface, borderWidth: 1 },
                     emphasis: { focus: 'series', scale: 1.5 },
-                    data: subset.map(function (item) { return point(item, faint); })
+                    data: data(group.items.filter(function (item) { return item.lowSignal === faint; }))
                 });
             });
         });
-        if (selected) {
-            series.push({
-                name: '__selected',
-                type: 'scatter',
-                symbolSize: 20,
-                silent: true,
-                z: 10,
-                itemStyle: { color: 'transparent', borderColor: ns.THEME.text, borderWidth: 2.5 },
-                data: [point(selected, false)]
-            });
-        }
+        if (selected) series.push(ring(selected, ns.THEME.text, 20));
+        if (focused) series.push(ring(focused, ns.THEME.accent, 24));
         return series;
     }
 
-    function legendData(items, mode) {
-        var present = {};
-        var context = false;
-        items.forEach(function (item) {
-            if (item.matches) present[groupKey(item, mode)] = true; else context = true;
-        });
-        var names = groupOrder(mode).filter(function (k) { return present[k]; })
-            .map(function (k) { return groupName(k, mode); });
-        if (context) names.push('Outside the current filter');
-        return names;
-    }
-
-    function option(items, mode, selected) {
-        return {
-            animation: !ns.prefersReducedMotion(),
-            animationDuration: 300,
-            textStyle: { fontFamily: ns.THEME.fontFamily },
-            tooltip: {
-                trigger: 'item',
-                confine: true,
-                backgroundColor: ns.THEME.surface,
-                borderColor: ns.THEME.border,
-                textStyle: { color: ns.THEME.text },
-                formatter: function (params) {
-                    var pub = ns.data.publications[params.data && params.data.index];
-                    if (!pub) return '';
-                    var meta = [ns.data.types[pub.type], pub.year].filter(Boolean).join(' · ');
-                    return '<strong>' + echarts.format.encodeHTML(ns.truncateLabel(pub.title, 120)) + '</strong><br>'
-                        + echarts.format.encodeHTML(ns.authorNames(pub, 3)) + '<br>'
-                        + '<span style="opacity:.75">' + echarts.format.encodeHTML(meta) + '</span>';
-                }
-            },
-            // The container has a concise image description; ECharts' own
-            // label enumerates every value.
-            aria: { enabled: false },
-            legend: {
-                type: 'scroll',
-                bottom: 0,
-                left: 'center',
-                data: legendData(items, mode),
-                textStyle: { color: ns.THEME.textMuted, fontFamily: ns.THEME.fontFamily },
-                pageTextStyle: { color: ns.THEME.textMuted },
-                inactiveColor: ns.THEME.grid
-            },
-            grid: { left: 12, right: 12, top: 12, bottom: 56 },
-            xAxis: { type: 'value', show: false, scale: true },
-            yAxis: { type: 'value', show: false, scale: true },
-            dataZoom: [
-                { type: 'inside', xAxisIndex: 0, filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseMove: true },
-                { type: 'inside', yAxisIndex: 0, filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseMove: true }
-            ],
-            series: seriesFor(items, mode, selected)
-        };
-    }
-
-    function modeControl(getMode, setMode) {
-        var group = node('div', 'rv-group');
-        group.setAttribute('role', 'group');
-        group.setAttribute('aria-label', 'Colour by');
-        group.appendChild(node('span', null, 'Colour by'));
-        var buttons = {};
-        [['type', 'Publication type'], ['cluster', 'Topic']].forEach(function (config) {
-            var button = node('button', 'btn', config[1]);
-            button.type = 'button';
-            button.setAttribute('aria-pressed', config[0] === getMode() ? 'true' : 'false');
-            button.addEventListener('click', function () {
-                if (getMode() === config[0]) return;
-                setMode(config[0]);
-                Object.keys(buttons).forEach(function (k) {
-                    buttons[k].setAttribute('aria-pressed', k === config[0] ? 'true' : 'false');
-                });
-            });
-            buttons[config[0]] = button;
-            group.appendChild(button);
-        });
-        return group;
-    }
-
-    function searchControl(items, onPick) {
-        var wrap = node('div', 'search');
-        var input = node('input');
-        input.type = 'search';
-        input.placeholder = 'Find a publication by title…';
-        input.autocomplete = 'off';
-        input.setAttribute('aria-label', 'Find a publication on the map');
-        var results = node('div', 'search-results');
-        results.hidden = true;
-        results.setAttribute('role', 'listbox');
-        wrap.appendChild(input);
-        wrap.appendChild(results);
-        var active = -1;
-        function hits() { return Array.prototype.slice.call(results.querySelectorAll('.search-hit')); }
-        function paint() {
-            hits().forEach(function (h, i) { h.classList.toggle('is-active', i === active); h.setAttribute('aria-selected', String(i === active)); });
-        }
-        function pick(hit) {
-            results.hidden = true;
-            input.value = '';
-            onPick(Number(hit.dataset.index));
-        }
-        input.addEventListener('input', function () {
-            var query = ns.fold(input.value.trim());
-            ns.setChildren(results);
-            active = -1;
-            if (query.length < 2) { results.hidden = true; return; }
-            items.filter(function (item) {
-                return ns.fold(item.title).indexOf(query) !== -1;
-            }).slice(0, 8).forEach(function (item) {
-                var hit = node('div', 'search-hit');
-                hit.setAttribute('role', 'option');
-                hit.dataset.index = String(item.index);
-                hit.appendChild(node('span', null, ns.truncateLabel(item.title, 70)));
-                hit.appendChild(node('span', 'meta', String(item.year || '')));
-                hit.addEventListener('mousedown', function (ev) { ev.preventDefault(); pick(hit); });
-                results.appendChild(hit);
-            });
-            results.hidden = !results.childNodes.length;
-        });
-        input.addEventListener('keydown', function (ev) {
-            var list = hits();
-            if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-                if (!list.length) return;
-                active = (active + (ev.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
-                paint();
-                ev.preventDefault();
-            } else if (ev.key === 'Enter') {
-                var hit = list[active >= 0 ? active : 0];
-                if (hit) { pick(hit); ev.preventDefault(); }
-            } else if (ev.key === 'Escape') {
-                results.hidden = true;
-            }
-        });
-        input.addEventListener('blur', function () { results.hidden = true; });
-        return wrap;
-    }
-
-    /**
-     * The map's text alternative: every matching publication, grouped like
-     * the colours, as a link. Built on open and rebuilt on facet changes.
-     */
-    function recordList(getItems, getMode) {
-        var details = node('details', 'rv-list');
-        details.appendChild(node('summary', null, 'List of the publications on the map'));
-        function rebuild() {
-            while (details.childNodes.length > 1) details.removeChild(details.lastChild);
-            var mode = getMode();
-            var groups = {};
-            getItems().forEach(function (item) {
-                if (!item.matches) return;
-                (groups[groupKey(item, mode)] = groups[groupKey(item, mode)] || []).push(item);
-            });
-            var wrap = node('div', 'rv-list-scroll');
-            wrap.tabIndex = 0;
-            groupOrder(mode).forEach(function (key) {
-                if (!groups[key]) return;
-                var head = node('h4');
-                var sw = node('span', 'swatch');
-                sw.style.background = groupColor(key, mode);
-                head.appendChild(sw);
-                head.appendChild(node('span', null, groupName(key, mode) + ' (' + groups[key].length + ')'));
-                wrap.appendChild(head);
-                var list = node('ul');
-                groups[key].sort(function (a, b) { return String(a.title).localeCompare(String(b.title), 'en'); })
-                    .forEach(function (item) {
-                        var li = node('li');
-                        var link = node('a', '', item.title);
-                        link.href = item.url;
-                        link.target = '_blank';
-                        link.rel = 'noopener';
-                        li.appendChild(link);
-                        li.appendChild(node('span', 'rv-list-meta', ' — ' + (item.year || '')));
-                        list.appendChild(li);
-                    });
-                wrap.appendChild(list);
-            });
-            details.appendChild(wrap);
-        }
-        details.addEventListener('toggle', function () { if (details.open) rebuild(); });
-        return { el: details, refresh: function () { if (details.open) rebuild(); } };
+    function tooltip(params) {
+        var pub = ns.data.publications[params.data.index];
+        if (!pub) return '';
+        return '<strong>' + ns.escapeHtml(ns.truncateLabel(pub.title, 120)) + '</strong><br>'
+            + ns.escapeHtml(ns.authorNames(pub, 3)) + '<br>'
+            + '<span style="opacity:.75">' + ns.escapeHtml([ns.data.types[pub.type], pub.year].filter(Boolean).join(' · ')) + '</span>';
     }
 
     function render(container, data, semantic) {
         var items = data.publications.map(function (pub, i) {
             var p = semantic.points[i];
             return {
-                index: i, id: pub.id, url: pub.url, title: pub.title, year: pub.year, type: pub.type,
+                index: i, id: pub.id, title: pub.title, year: pub.year, type: pub.type,
                 x: p[0], y: p[1], cluster: p[2], lowSignal: !!p[3], matches: true
             };
         });
-        var mode = ns.params.get('color') === 'cluster' || ns.params.get('color') === 'topic' ? 'cluster' : 'type';
-        var selected = null;
+        var byId = {};
+        items.forEach(function (item) { byId[item.id] = item; });
+        function neighbours(item) {
+            return (semantic.similar[String(item.id)] || []).filter(function (pair) { return byId[pair[0]]; });
+        }
 
-        var facetHost = node('div');
-        var toolbar = node('div', 'rv-toolbar');
-        var stage = node('div', 'stage');
-        var panel = node('section', 'panel');
-        var chartEl = node('div', 'canvas');
-        chartEl.setAttribute('role', 'img');
-        chartEl.setAttribute('aria-label', 'Map of the publications. Publications about similar topics appear close to each other.');
-        var status = node('p', 'rv-status');
-        var note = node('p', 'rv-note',
+        var mode = /^(cluster|topic)$/.test(ns.params.get('color') || '') ? 'cluster' : 'type';
+        var selected = byId[ns.params.get('select')] || null;
+        var focused = null;
+        var hidden = {};          // groups switched off in the legend
+        var zoomed = false;
+
+        /* -- frame -- */
+        var facetHost = el('div');
+        var stage = el('div', 'stage');
+        var panel = el('section', 'panel');
+        var toolbar = el('div', 'rv-toolbar');
+        var canvasWrap = el('div', 'canvas-wrap');
+        var canvas = el('div', 'canvas');
+        canvas.setAttribute('role', 'application');
+        canvas.tabIndex = 0;
+        canvas.setAttribute('aria-label', 'Map of the publications; publications about similar topics are close to each other. '
+            + 'Use left and right to move between publications, up and down for the most similar ones, and Enter to select one.');
+        var zoomButtons = el('div', 'canvas-zoom');
+        canvasWrap.appendChild(canvas);
+        canvasWrap.appendChild(zoomButtons);
+        var legend = el('div', 'legend');
+        var status = el('p', 'rv-status');
+        var coarse = window.matchMedia('(pointer: coarse)').matches;
+        var note = el('p', 'rv-note',
             'Only the distance between dots matters; the axes have no meaning. Pale dots have little or no '
             + 'abstract and keywords, so their position is less reliable. '
-            + (window.matchMedia('(pointer: coarse)').matches ? 'Pinch to zoom; drag to move.' : 'Hold Ctrl and scroll to zoom; drag to move.'));
-        panel.appendChild(toolbar);
-        panel.appendChild(chartEl);
-        panel.appendChild(status);
-        panel.appendChild(note);
-        var sidebar = node('aside', 'panel sidebar');
+            + (coarse ? 'Pinch or use the buttons to zoom, then drag to move.' : 'Hold Ctrl and scroll, or use the buttons, to zoom; then drag to move.'));
+        var sidebar = el('aside', 'panel sidebar');
+        sidebar.setAttribute('aria-label', 'Details');
+        [toolbar, canvasWrap, legend, status, note].forEach(function (node) { panel.appendChild(node); });
         stage.appendChild(panel);
         stage.appendChild(sidebar);
         ns.setChildren(container, [facetHost, stage]);
-
-        var chart = ns.initChart(chartEl);
-        function draw(replace) {
-            chart.setOption(option(items, mode, selected), replace ? true : { replaceMerge: ['series'] });
-        }
-
         var facets = ns.facets.create(facetHost, data, { embedHeight: 900 });
-        var list = recordList(function () { return items; }, function () { return mode; });
 
+        /* -- chart -- */
+        // ECharts takes every wheel event over the chart, even the ones it
+        // then ignores for lack of Ctrl, and the page would not scroll.
+        ['wheel', 'mousewheel'].forEach(function (type) {
+            canvas.addEventListener(type, function (ev) {
+                if (!ev.ctrlKey && !ev.metaKey) ev.stopPropagation();
+            }, { capture: true, passive: true });
+        });
+        var chart = ns.initChart(canvas);
+
+        function zoomAxis(axis) {
+            // Dragging moves the map once it is zoomed in. Before that there
+            // is nowhere to move to, and on a phone the drag is a page scroll.
+            var option = { id: axis, type: 'inside', filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseMove: zoomed, preventDefaultMouseMove: zoomed };
+            option[axis + 'AxisIndex'] = 0;
+            return option;
+        }
+        function draw() {
+            var shown = {};
+            grouped(items, mode).forEach(function (g) { shown[g.key] = !hidden[g.key]; });
+            chart.setOption({
+                animation: !ns.prefersReducedMotion(),
+                animationDuration: 300,
+                textStyle: { fontFamily: ns.THEME.fontFamily },
+                tooltip: {
+                    trigger: 'item', confine: true, formatter: tooltip,
+                    backgroundColor: ns.THEME.surface, borderColor: ns.THEME.border, textStyle: { color: ns.THEME.text }
+                },
+                // The canvas has its own description; ECharts' lists every value.
+                aria: { enabled: false },
+                legend: { show: false, selected: shown },
+                grid: { left: 12, right: 12, top: 12, bottom: 12 },
+                xAxis: { type: 'value', show: false, scale: true },
+                yAxis: { type: 'value', show: false, scale: true },
+                dataZoom: [zoomAxis('x'), zoomAxis('y')],
+                series: seriesFor(items, mode, selected, focused)
+            }, { replaceMerge: ['series', 'legend'] });
+        }
+        function drawLegend() {
+            ui.legend(legend, grouped(items, mode).map(function (g) {
+                return { key: g.key, label: groupName(g.key, mode), title: groupTitle(g.key, mode), color: groupColor(g.key, mode) };
+            }), { hidden: hidden, onToggle: draw });
+        }
+        function windows() { return chart.getOption().dataZoom.map(function (z) { return [z.start, z.end]; }); }
+        chart.on('datazoom', function () {
+            var now = windows().some(function (w) { return w[1] - w[0] < 99.5; });
+            if (now === zoomed) return;
+            zoomed = now;
+            chart.setOption({ dataZoom: [zoomAxis('x'), zoomAxis('y')] });
+        });
+        function setZoom(ranges) {
+            chart.dispatchAction({
+                type: 'dataZoom',
+                batch: ranges.map(function (r, i) { return { dataZoomIndex: i, start: r[0], end: r[1] }; })
+            });
+        }
+        function zoom(direction) {
+            setZoom(windows().map(function (w) {
+                var width = Math.min(100, Math.max(4, (w[1] - w[0]) * (direction > 0 ? 0.7 : 1 / 0.7)));
+                var start = Math.min(100 - width, Math.max(0, (w[0] + w[1] - width) / 2));
+                return [start, start + width];
+            }));
+        }
+        function fitAll() { setZoom([[0, 100], [0, 100]]); }
+
+        /* -- side panel -- */
+        function dotColor(item) { return groupColor(groupKey(item, mode), mode); }
+        function showOverview() {
+            var parts = [el('div', 'side-title', mode === 'cluster' ? 'Topics' : 'Publication types')];
+            grouped(items, mode).forEach(function (g) {
+                if (mode === 'cluster' && Number(g.key) !== NO_TOPIC) {
+                    parts.push(ui.linkRow({
+                        label: groupName(g.key, mode), value: g.items.length, color: groupColor(g.key, mode),
+                        title: 'Show only this topic: ' + groupTitle(g.key, mode),
+                        onClick: function () { facets.toggle('cluster', Number(g.key)); }
+                    }));
+                } else parts.push(ui.countRow(groupName(g.key, mode), g.items.length, groupColor(g.key, mode)));
+            });
+            parts.push(el('p', 'side-hint', items.some(function (item) { return item.matches; })
+                ? 'Click a dot to see the publication and its nearest neighbours.'
+                : 'No publications match these filters.'));
+            ns.setChildren(sidebar, parts);
+        }
+        function showDetail() {
+            var pub = data.publications[selected.index];
+            var heading = el('div', 'side-heading');
+            heading.appendChild(ns.pubLink(pub));
+            var parts = [
+                ui.sideType(data.types[pub.type], ns.typeColor(pub.type)),
+                heading,
+                el('div', 'side-stats', [ns.authorNames(pub), pub.year, pub.venue].filter(Boolean).join(' · '))
+            ];
+            if (pub.cluster != null) {
+                parts.push(ui.linkRow({
+                    label: 'Topic ' + groupName(String(pub.cluster), 'cluster'), color: ns.clusterColor(pub.cluster),
+                    title: 'Show only this topic: ' + groupTitle(String(pub.cluster), 'cluster'),
+                    onClick: function () { facets.set({ cluster: pub.cluster }); }
+                }));
+            }
+            if (pub.keywords.length) {
+                var chips = el('div', 'chips');
+                pub.keywords.forEach(function (k) {
+                    var chip = ui.button('chip', data.keywords[k].label, function () { facets.set({ keyword: k }); });
+                    chip.title = 'Show only publications with this keyword';
+                    chips.appendChild(chip);
+                });
+                parts.push(el('div', 'side-sub', 'Keywords'), chips);
+            }
+            parts.push(el('div', 'side-sub', 'Most similar publications'));
+            var near = el('div', 'neighbours');
+            neighbours(selected).forEach(function (pair) {
+                var target = byId[pair[0]];
+                near.appendChild(ui.linkRow({
+                    label: target.title, value: pair[1].toFixed(2), color: dotColor(target),
+                    title: target.title + ' (cosine similarity ' + pair[1].toFixed(2) + ')',
+                    onClick: function () { select(target, true); }
+                }));
+            });
+            parts.push(near.firstChild ? near
+                : el('p', 'side-hint', 'This publication has too little description to recommend neighbours.'));
+            var actions = el('div', 'side-actions');
+            var open = el('a', 'btn', 'Open in ERef');
+            open.href = pub.url;
+            open.target = '_blank';
+            open.rel = 'noopener';
+            actions.appendChild(open);
+            actions.appendChild(ui.button('btn', 'Back to overview', function () { select(null, true); }));
+            parts.push(actions);
+            ns.setChildren(sidebar, parts);
+            sidebar.scrollTop = 0;
+        }
+        function showSide() { if (selected) showDetail(); else showOverview(); }
+
+        /* -- state changes -- */
+        /** `reveal` for a person's click; redraws never scroll the page. */
+        function select(item, reveal) {
+            selected = item;
+            ns.setParams({ select: item ? String(item.id) : null });
+            draw();
+            showSide();
+            // After the panel is filled: the page must be tall enough to scroll.
+            if (reveal) ns.revealStacked(item ? sidebar : panel);
+        }
+        function repaint() {
+            draw();
+            drawLegend();
+            list.refresh();
+            showSide();
+        }
         function applyFacets() {
             items.forEach(function (item) { item.matches = facets.matches(data.publications[item.index]); });
             var shown = items.filter(function (item) { return item.matches; });
             var faint = shown.filter(function (item) { return item.lowSignal; }).length;
-            status.textContent = ns.plural(shown.length, '', 'publication', 'publications', true) + ' shown'
+            status.textContent = ns.plural(shown.length, 'publication', 'publications') + ' shown'
                 + (faint ? ' · ' + faint + ' with little description' : '');
-            draw(true);
-            list.refresh();
-            if (!selected) showOverview();
+            repaint();
         }
-        facets.onChange(applyFacets);
-
-        function showOverview() {
-            ns.setChildren(sidebar);
-            sidebar.appendChild(node('div', 'side-title', mode === 'cluster' ? 'Topics' : 'Publication types'));
-            var counts = {};
-            items.forEach(function (item) { if (item.matches) counts[groupKey(item, mode)] = (counts[groupKey(item, mode)] || 0) + 1; });
-            groupOrder(mode).forEach(function (key) {
-                if (!counts[key]) return;
-                var row = node(mode === 'cluster' ? 'button' : 'div', mode === 'cluster' ? 'neighbour' : 'type-row');
-                var sw = node('span', 'swatch');
-                sw.style.background = groupColor(key, mode);
-                row.appendChild(sw);
-                row.appendChild(node('span', 'name', groupName(key, mode)));
-                row.appendChild(node('span', mode === 'cluster' ? 'w' : 'type-val', String(counts[key])));
-                if (mode === 'cluster') {
-                    row.type = 'button';
-                    row.title = 'Show only this topic';
-                    row.addEventListener('click', function () { facets.set({ cluster: Number(key) }); });
-                }
-                sidebar.appendChild(row);
-            });
-            sidebar.appendChild(node('p', 'side-hint', 'Click a dot to see the publication and its nearest neighbours.'));
-        }
-
-        // On a phone the side panel stacks under the map, below the fold, so
-        // a tap would change nothing visible: bring the panel (or, going
-        // back, the map) into view. Redraws pass no `reveal` and never scroll.
-        function stacked() { return window.matchMedia('(max-width: 760px)').matches; }
-        function bringIntoView(target) {
-            var top = target.getBoundingClientRect().top;
-            if (top >= 0 && top < window.innerHeight * 0.6) return;
-            target.scrollIntoView({ behavior: ns.prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
-        }
-
-        function select(index, reveal) {
-            selected = index == null ? null : items[index];
-            draw(false);
-            if (!selected) {
-                showOverview();
-                if (reveal && stacked()) bringIntoView(panel);
-                return;
-            }
-            var pub = data.publications[index];
-            ns.setChildren(sidebar);
-            var tag = node('div', 'side-type', data.types[pub.type]);
-            tag.style.color = ns.typeColor(pub.type);
-            sidebar.appendChild(tag);
-            var heading = node('div', 'side-heading');
-            var link = node('a', null, pub.title);
-            link.href = pub.url;
-            link.target = '_blank';
-            link.rel = 'noopener';
-            heading.appendChild(link);
-            sidebar.appendChild(heading);
-            sidebar.appendChild(node('div', 'side-stats', [ns.authorNames(pub), pub.year, pub.venue].filter(Boolean).join(' · ')));
-            if (pub.cluster != null) {
-                var topic = node('button', 'neighbour');
-                topic.type = 'button';
-                topic.title = 'Show only this topic';
-                var sw = node('span', 'swatch');
-                sw.style.background = ns.clusterColor(pub.cluster);
-                topic.appendChild(sw);
-                topic.appendChild(node('span', 'name', 'Topic ' + (pub.cluster + 1) + ': ' + ns.clusterLabel(pub.cluster)));
-                topic.addEventListener('click', function () { facets.set({ cluster: pub.cluster }); });
-                sidebar.appendChild(topic);
-            }
-            if (pub.keywords.length) {
-                sidebar.appendChild(node('div', 'side-sub', 'Keywords'));
-                var chips = node('div', 'chips');
-                pub.keywords.forEach(function (k) {
-                    var chip = node('button', 'chip', data.keywords[k].label);
-                    chip.type = 'button';
-                    chip.title = 'Show only publications with this keyword';
-                    chip.addEventListener('click', function () { facets.set({ keyword: k }); });
-                    chips.appendChild(chip);
-                });
-                sidebar.appendChild(chips);
-            }
-            var neighbours = semantic.similar[String(pub.id)] || [];
-            sidebar.appendChild(node('div', 'side-sub', 'Most similar publications'));
-            if (!neighbours.length) {
-                sidebar.appendChild(node('p', 'side-hint', 'This publication has too little description to recommend neighbours.'));
-            }
-            var byId = {};
-            items.forEach(function (item) { byId[item.id] = item; });
-            var wrap = node('div', 'neighbours');
-            neighbours.forEach(function (pair) {
-                var target = byId[pair[0]];
-                if (!target) return;
-                var b = node('button', 'neighbour');
-                b.type = 'button';
-                var dot = node('span', 'swatch');
-                dot.style.background = mode === 'cluster' ? ns.clusterColor(target.cluster) : ns.typeColor(target.type);
-                b.appendChild(dot);
-                b.appendChild(node('span', 'name', target.title));
-                b.appendChild(node('span', 'w', pair[1].toFixed(2)));
-                b.title = target.title + ' (cosine similarity ' + pair[1].toFixed(2) + ')';
-                b.addEventListener('click', function () { select(target.index, true); });
-                wrap.appendChild(b);
-            });
-            sidebar.appendChild(wrap);
-            var actions = node('div', 'side-actions');
-            var open = node('a', 'btn', 'Open in ERef');
-            open.href = pub.url;
-            open.target = '_blank';
-            open.rel = 'noopener';
-            open.style.lineHeight = '30px';
-            open.style.textDecoration = 'none';
-            var back = node('button', 'btn', 'Back to overview');
-            back.type = 'button';
-            back.addEventListener('click', function () { select(null, true); });
-            actions.appendChild(open);
-            actions.appendChild(back);
-            sidebar.appendChild(actions);
-            // After the panel is filled: the page must be tall enough to scroll.
-            if (reveal && stacked()) bringIntoView(sidebar);
-        }
-
         chart.on('click', function (params) {
-            var index = params.data && params.data.index;
-            if (Number.isInteger(index)) select(index, true);
+            if (params.data && items[params.data.index]) select(items[params.data.index], true);
         });
-        chart._rvRebuild = function () { draw(true); if (selected) select(selected.index); else showOverview(); };
 
-        toolbar.appendChild(modeControl(function () { return mode; }, function (next) {
+        /* -- toolbar -- */
+        toolbar.appendChild(ui.colourSwitch([{ id: 'type', label: 'Publication type' }, { id: 'cluster', label: 'Topic' }], mode, function (next) {
             mode = next;
-            draw(true);
-            list.refresh();
-            if (selected) select(selected.index); else showOverview();
+            hidden = {};
+            ns.setParams({ color: mode === 'cluster' ? 'cluster' : null });
+            repaint();
         }));
-        toolbar.appendChild(searchControl(items, function (index) { select(index, true); }));
-        toolbar.appendChild(node('div', 'rv-spacer'));
-        var resetBtn = ns.iconButton(ns.ICONS.reset, 'Reset zoom and selection');
-        resetBtn.addEventListener('click', function () {
-            chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
-            select(null);
+        toolbar.appendChild(ui.searchBox({
+            placeholder: 'Find a publication by title…',
+            label: 'Find a publication on the map',
+            find: function (query) {
+                return items.filter(function (item) { return ns.fold(item.title).indexOf(query) !== -1; })
+                    .map(function (item) { return { id: item.id, label: ns.truncateLabel(item.title, 70), meta: item.year }; });
+            },
+            onPick: function (id) { select(byId[id], true); }
+        }).el);
+        toolbar.appendChild(el('div', 'rv-spacer'));
+        function tool(host, icon, label, onClick) {
+            var b = ns.iconButton(icon, label);
+            b.addEventListener('click', onClick);
+            host.appendChild(b);
+        }
+        tool(toolbar, ns.ICONS.reset, 'Reset zoom and selection', function () { fitAll(); select(null); });
+        tool(toolbar, ns.ICONS.save, 'Save the map as an image', function () {
+            ns.download(chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: ns.THEME.surface }), 'rais-semantic-map.png');
         });
-        toolbar.appendChild(resetBtn);
-        var png = ns.iconButton(ns.ICONS.save, 'Save the map as an image');
-        png.addEventListener('click', function () {
-            var a = node('a');
-            a.href = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: ns.THEME.surface });
-            a.download = 'rais-semantic-map.png';
-            a.click();
+        tool(zoomButtons, ns.ICONS.plus, 'Zoom in', function () { zoom(1); });
+        tool(zoomButtons, ns.ICONS.minus, 'Zoom out', function () { zoom(-1); });
+
+        /* -- text alternative: every matching publication, as a link -- */
+        var list = ui.listPanel('List of the publications on the map', function () {
+            return grouped(items, mode).map(function (g) {
+                return {
+                    name: groupName(g.key, mode),
+                    color: groupColor(g.key, mode),
+                    rows: g.items.slice().sort(function (a, b) { return a.title.localeCompare(b.title, 'en'); }).map(function (item) {
+                        return { node: ns.pubLink(data.publications[item.index]), meta: item.year };
+                    })
+                };
+            });
         });
-        toolbar.appendChild(png);
         panel.appendChild(list.el);
+
+        /* -- keyboard -- */
+        ui.attachKeyboard(canvas, {
+            order: function () { return items.filter(function (item) { return item.matches; }).map(function (item) { return item.index; }); },
+            neighbours: function (i) { return neighbours(items[i]).map(function (pair) { return byId[pair[0]].index; }); },
+            describe: function (i) {
+                var pub = data.publications[i];
+                return [pub.title, ns.authorNames(pub, 3), pub.year, data.types[pub.type]].filter(Boolean).join(', ') + '. Press Enter to select.';
+            },
+            onFocus: function (i) { focused = i == null ? null : items[i]; draw(); },
+            onActivate: function (i) { select(selected === items[i] ? null : items[i]); },
+            onEscape: function () {
+                if (!selected) return false;
+                select(null);
+                return true;
+            },
+            onZoom: zoom,
+            onFit: fitAll
+        });
+
         applyFacets();
+        facets.onChange(applyFacets);
+        ns.trackRenderer(repaint);
+        container.setAttribute('data-ready', 'true');
     }
 
     function init(container) {

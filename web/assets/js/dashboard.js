@@ -2,7 +2,8 @@
  * Publications dashboard: headline counts, publications per year by type,
  * types, topics, top keywords and top authors, and the matching publication
  * list. Every chart follows the shared facet bar, and clicking a bar sets
- * that facet, so the dashboard doubles as a drill-down.
+ * that facet (or clears it, the second time), so the dashboard doubles as a
+ * drill-down.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -11,16 +12,20 @@
 
     var ns = window.RV;
     var el = ns.el;
+    var ui = ns.ui;
     var TOP = 15;
+    var AFFILIATIONS = ['University of Bayreuth', 'External'];
 
-    function baseOption() {
+    function baseOption(trigger, description) {
         var t = ns.THEME;
         return {
             animation: !ns.prefersReducedMotion(),
             animationDuration: 300,
             textStyle: { fontFamily: t.fontFamily, color: t.textMuted },
-            aria: { enabled: true },
+            // ECharts' own sentence reads out axis positions as if they were data.
+            aria: { enabled: true, label: { description: description } },
             tooltip: {
+                trigger: trigger,
                 confine: true,
                 backgroundColor: t.surface,
                 borderColor: t.border,
@@ -37,240 +42,209 @@
             splitLine: { lineStyle: { color: t.grid, opacity: 0.5 } }
         };
     }
-    function categoryAxis(data, horizontal) {
+    function categoryAxis(data) {
         var t = ns.THEME;
         return {
             type: 'category',
             data: data,
-            inverse: !!horizontal,
             axisTick: { show: false },
             axisLine: { lineStyle: { color: t.grid } },
-            axisLabel: {
-                color: t.text,
-                width: horizontal ? 190 : undefined,
-                overflow: horizontal ? 'truncate' : undefined
-            }
+            axisLabel: { color: t.text }
         };
     }
-    function counted(items) {
+
+    /** { key: count } → keys by falling count. */
+    function ranked(counts, tieBreak) {
+        return Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || tieBreak(a, b); });
+    }
+    function count(lists) {
         var counts = {};
-        items.forEach(function (key) { counts[key] = (counts[key] || 0) + 1; });
+        lists.forEach(function (list) { list.forEach(function (key) { counts[key] = (counts[key] || 0) + 1; }); });
         return counts;
     }
 
-    function chartPanel(title, cls, note) {
-        var panel = el('section', 'panel ' + (cls || ''));
+    function chartPanel(title, options) {
+        options = options || {};
+        var panel = el('section', 'panel ' + (options.cls || ''));
+        var legend = el('div', 'legend chart-legend');
+        var box = el('div', 'dash-chart' + (options.tall ? ' tall' : ''));
         panel.appendChild(el('h2', null, title));
-        var box = el('div', 'dash-chart');
+        panel.appendChild(legend);
         panel.appendChild(box);
-        if (note) panel.appendChild(el('p', 'rv-note', note));
-        return { panel: panel, box: box };
+        if (options.note) panel.appendChild(el('p', 'rv-note', options.note));
+        return { panel: panel, legend: legend, box: box, chart: null, title: title };
     }
 
     function render(container, data) {
         var facetHost = el('div');
         var stats = el('div', 'stat-row');
+        var empty = el('section', 'panel dash-empty');
         var grid = el('div', 'dash-grid');
-        ns.setChildren(container, [facetHost, stats, grid]);
+        ns.setChildren(container, [facetHost, stats, empty, grid]);
         var facets = ns.facets.create(facetHost, data, { embedHeight: 1500 });
 
-        var byYear = chartPanel('Publications per year', 'wide', 'Click a bar to filter to that year.');
-        // The type legend is HTML, not ECharts: it wraps to as many lines as
-        // a narrow screen needs and pushes the chart down instead of drawing
-        // over it. Hidden types survive redraws.
-        var yearLegend = el('div', 'legend chart-legend');
-        byYear.panel.insertBefore(yearLegend, byYear.box);
-        var hiddenTypes = {};
+        empty.appendChild(el('p', null, 'No publications match these filters.'));
+        empty.appendChild(ui.button('btn', 'Reset the filters', facets.reset));
+
+        var byYear = chartPanel('Publications per year', { cls: 'wide', note: 'Click a bar in any chart to filter by it; click it again to clear that filter.' });
         var byType = chartPanel('Publication types');
-        var byTopic = data.clusters ? chartPanel('Topics', null, 'Groups of similar publications on the semantic map.') : null;
-        var byKeyword = chartPanel('Top keywords');
-        var byAuthor = chartPanel('Top authors');
-        byKeyword.box.classList.add('tall');
-        byAuthor.box.classList.add('tall');
+        var byTopic = data.clusters ? chartPanel('Topics', { note: 'Groups of similar publications on the semantic map.' }) : null;
+        var byKeyword = chartPanel('Top keywords', { tall: true });
+        var byAuthor = chartPanel('Top authors', { tall: true });
         [byYear, byType, byTopic, byKeyword, byAuthor].forEach(function (c) { if (c) grid.appendChild(c.panel); });
+
         var listPanel = el('section', 'panel wide');
         var listHead = el('h2');
         var listBody = el('div');
-        var csv = el('button', 'btn dash-csv', 'Download list (CSV)');
-        csv.type = 'button';
         listPanel.appendChild(listHead);
         listPanel.appendChild(listBody);
-        listPanel.appendChild(csv);
+        listPanel.appendChild(ui.button('btn dash-csv', 'Download list (CSV)', function () {
+            ns.downloadCsv([['ERef id', 'Year', 'Type', 'Title', 'Authors', 'Venue', 'DOI', 'Keywords', 'URL']].concat(
+                facets.filtered().map(function (p) {
+                    return [p.id, p.year, data.types[p.type], p.title, ns.authorNames(p), p.venue, p.doi,
+                        p.keywords.map(function (k) { return data.keywords[k].label; }).join('; '), p.url];
+                })), 'rais-publications');
+        }));
         grid.appendChild(listPanel);
 
-        var charts = {};
-        function chart(key, box) { return charts[key] || (charts[key] = ns.initChart(box)); }
-
-        function statTile(value, label) {
-            var tile = el('div', 'stat');
-            tile.appendChild(el('div', 'v', ns.formatNumber(value)));
-            tile.appendChild(el('div', 'l', label));
-            return tile;
-        }
-
-        function draw() {
-            var pubs = facets.filtered();
-            var authorSet = {};
-            var ubtSet = {};
-            var keywordSet = {};
-            pubs.forEach(function (p) {
-                p.authors.forEach(function (a) { authorSet[a] = 1; if (data.authors[a].ubt) ubtSet[a] = 1; });
-                p.keywords.forEach(function (k) { keywordSet[k] = 1; });
-            });
-            ns.setChildren(stats, [
-                statTile(pubs.length, 'Publications'),
-                statTile(Object.keys(authorSet).length, 'Authors'),
-                statTile(Object.keys(ubtSet).length, 'University of Bayreuth authors'),
-                statTile(Object.keys(keywordSet).length, 'Distinct keywords')
-            ]);
-
-            /* -- per year, stacked by type -- */
-            var yearList = [];
-            for (var y = facets.state.from; y <= facets.state.to; y++) yearList.push(y);
-            var typeCodes = data.typeCodes.filter(function (code) { return pubs.some(function (p) { return p.type === code; }); });
-            var yearOption = baseOption();
-            yearOption.tooltip.trigger = 'axis';
-            yearOption.tooltip.axisPointer = { type: 'shadow' };
-            var legendSelected = {};
-            typeCodes.forEach(function (code) { legendSelected[data.types[code]] = !hiddenTypes[data.types[code]]; });
-            yearOption.legend = { show: false, selected: legendSelected };
-            yearOption.grid = { left: 40, right: 12, top: 12, bottom: 28 };
-            yearOption.xAxis = categoryAxis(yearList.map(String));
-            yearOption.yAxis = valueAxis();
-            yearOption.series = typeCodes.map(function (code, i) {
-                return {
-                    name: data.types[code],
-                    type: 'bar',
-                    stack: 'year',
-                    barMaxWidth: 48,
-                    itemStyle: {
-                        color: ns.typeColor(code),
-                        borderColor: ns.THEME.surface,
-                        borderWidth: 1,
-                        borderRadius: i === typeCodes.length - 1 ? [4, 4, 0, 0] : 0
-                    },
-                    emphasis: { focus: 'series' },
-                    data: yearList.map(function (yy) {
-                        return pubs.filter(function (p) { return p.year === yy && p.type === code; }).length;
-                    })
-                };
-            });
-            var yc = chart('year', byYear.box);
-            yc.setOption(yearOption, true);
-            ns.setChildren(yearLegend, typeCodes.map(function (code) {
-                var name = data.types[code];
-                var item = el('button', 'legend-item');
-                item.type = 'button';
-                item.setAttribute('aria-pressed', hiddenTypes[name] ? 'false' : 'true');
-                item.title = 'Show or hide ' + name;
-                var sw = el('span', 'swatch');
-                sw.style.background = ns.typeColor(code);
-                item.appendChild(sw);
-                item.appendChild(el('span', null, name));
-                item.addEventListener('click', function () {
-                    hiddenTypes[name] = !hiddenTypes[name];
-                    item.setAttribute('aria-pressed', hiddenTypes[name] ? 'false' : 'true');
-                    yc.dispatchAction({ type: 'legendToggleSelect', name: name });
-                });
-                return item;
-            }));
-
-            /* -- types -- */
-            var typeCounts = counted(pubs.map(function (p) { return p.type; }));
-            var typeRows = data.typeCodes.filter(function (c) { return typeCounts[c]; })
-                .sort(function (a, b) { return typeCounts[b] - typeCounts[a]; });
-            horizontalBar(chart('type', byType.box), typeRows.map(function (c) { return data.types[c]; }),
-                typeRows.map(function (c) { return { value: typeCounts[c], code: c, itemStyle: { color: ns.typeColor(c) } }; }));
-
-            /* -- topics -- */
-            if (byTopic) {
-                var topicCounts = counted(pubs.map(function (p) { return p.cluster; }));
-                var topics = data.clusters.filter(function (c) { return topicCounts[c.id]; });
-                horizontalBar(chart('topic', byTopic.box),
-                    topics.map(function (c) { return (c.id + 1) + '. ' + c.label; }),
-                    topics.map(function (c) { return { value: topicCounts[c.id], cluster: c.id, itemStyle: { color: ns.clusterColor(c.id) } }; }));
+        function setOption(c, option, onClick) {
+            if (!c.chart) {
+                c.chart = ns.initChart(c.box);
+                c.chart.on('click', onClick);
             }
-
-            /* -- keywords -- */
-            var kwCounts = {};
-            pubs.forEach(function (p) { p.keywords.forEach(function (k) { kwCounts[k] = (kwCounts[k] || 0) + 1; }); });
-            var kwTop = Object.keys(kwCounts).map(Number)
-                .sort(function (a, b) { return kwCounts[b] - kwCounts[a] || a - b; }).slice(0, TOP);
-            horizontalBar(chart('keyword', byKeyword.box), kwTop.map(function (k) { return data.keywords[k].label; }),
-                kwTop.map(function (k) { return { value: kwCounts[k], keyword: k, itemStyle: { color: ns.COLORS[0] } }; }));
-
-            /* -- authors, split by affiliation -- */
-            var auCounts = {};
-            pubs.forEach(function (p) { p.authors.forEach(function (a) { auCounts[a] = (auCounts[a] || 0) + 1; }); });
-            var auTop = Object.keys(auCounts).map(Number)
-                .sort(function (a, b) { return auCounts[b] - auCounts[a] || data.authors[a].label.localeCompare(data.authors[b].label); })
-                .slice(0, TOP);
-            var ac = chart('author', byAuthor.box);
-            var authorOption = baseOption();
-            authorOption.tooltip.trigger = 'item';
-            authorOption.legend = { top: 0, textStyle: { color: ns.THEME.textMuted }, inactiveColor: ns.THEME.grid };
-            authorOption.grid = { left: 8, right: 24, top: 32, bottom: 8, containLabel: true };
-            authorOption.xAxis = valueAxis();
-            authorOption.yAxis = categoryAxis(auTop.map(function (a) { return data.authors[a].label; }), true);
-            authorOption.series = [['University of Bayreuth', true, 0], ['External', false, 1]].map(function (s) {
-                return {
-                    name: s[0],
-                    type: 'bar',
-                    stack: 'a',
-                    barMaxWidth: 18,
-                    itemStyle: { color: ns.COLORS[s[2]], borderRadius: [0, 4, 4, 0] },
-                    data: auTop.map(function (a) {
-                        return data.authors[a].ubt === s[1] ? { value: auCounts[a], author: a } : { value: 0, author: a };
-                    })
-                };
-            });
-            ac.setOption(authorOption, true);
-
-            /* -- list -- */
-            listHead.textContent = 'Publications (' + pubs.length + ')';
-            ns.setChildren(listBody, [ns.pubList(pubs, 15)]);
-            csv.onclick = function () {
-                var rows = [['ERef id', 'Year', 'Type', 'Title', 'Authors', 'Venue', 'DOI', 'Keywords', 'URL']];
-                pubs.forEach(function (p) {
-                    rows.push([p.id, p.year, data.types[p.type], p.title, ns.authorNames(p), p.venue || '', p.doi || '',
-                        p.keywords.map(function (k) { return data.keywords[k].label; }).join('; '), p.url]);
-                });
-                ns.downloadCsv(rows, 'rais-publications');
-            };
+            c.chart.setOption(option, true);
         }
 
-        function horizontalBar(c, labels, values) {
-            var option = baseOption();
-            option.tooltip.trigger = 'item';
+        /**
+         * Horizontal bars. rows: [{ label, full, value, color, id }];
+         * `full` is the untruncated name for the tooltip.
+         */
+        function bars(c, rows, onClick) {
+            var option = baseOption('item', c.title + '. ' + rows.map(function (r) { return (r.full || r.label) + ': ' + r.value; }).join('; '));
             option.tooltip.formatter = function (p) {
-                return echarts.format.encodeHTML(p.name) + ': <strong>' + p.value + '</strong>';
+                var row = rows[p.dataIndex];
+                return ns.escapeHtml(row.full || row.label) + ': <strong>' + row.value + '</strong>';
             };
-            option.grid = { left: 8, right: 24, top: 8, bottom: 8, containLabel: true };
+            option.grid = { left: 8, right: 32, top: 8, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' };
             option.xAxis = valueAxis();
-            option.yAxis = categoryAxis(labels, true);
+            option.yAxis = categoryAxis(rows.map(function (r) { return r.label; }));
+            option.yAxis.inverse = true;
+            option.yAxis.axisLabel.width = Math.min(230, Math.max(120, c.box.clientWidth * 0.46));
+            option.yAxis.axisLabel.overflow = 'truncate';
             option.series = [{
                 type: 'bar',
                 barMaxWidth: 18,
                 itemStyle: { borderRadius: [0, 4, 4, 0] },
                 label: { show: true, position: 'right', color: ns.THEME.textMuted },
-                data: values
+                data: rows.map(function (r) { return { value: r.value, itemStyle: { color: r.color }, id: r.id }; })
             }];
-            c.setOption(option, true);
+            setOption(c, option, function (p) { onClick(p.data.id); });
         }
 
-        function wireClicks() {
-            charts.year.on('click', function (p) { facets.set({ from: Number(p.name), to: Number(p.name) }); });
-            charts.type.on('click', function (p) { facets.set({ types: [p.data.code] }); });
-            if (charts.topic) charts.topic.on('click', function (p) { facets.set({ cluster: p.data.cluster }); });
-            charts.keyword.on('click', function (p) { facets.set({ keyword: p.data.keyword }); });
-            charts.author.on('click', function (p) { if (p.data && p.value) facets.set({ author: p.data.author }); });
+        function drawStats(pubs) {
+            var authors = Object.keys(count(pubs.map(function (p) { return p.authors; })));
+            ns.setChildren(stats, [
+                [pubs.length, 'Publications'],
+                [authors.length, 'Authors'],
+                [authors.filter(function (a) { return data.authors[a].ubt; }).length, 'University of Bayreuth authors'],
+                [Object.keys(count(pubs.map(function (p) { return p.keywords; }))).length, 'Distinct keywords']
+            ].map(function (s) {
+                var tile = el('div', 'stat');
+                tile.appendChild(el('div', 'v', ns.formatNumber(s[0])));
+                tile.appendChild(el('div', 'l', s[1]));
+                return tile;
+            }));
+        }
+
+        // Types switched off in the legend stay off between redraws.
+        var hiddenTypes = {};
+        function drawYears(pubs, typeCounts) {
+            var codes = data.typeCodes.filter(function (code) { return typeCounts[code]; });
+            var years = [];
+            for (var next = facets.state.from; next <= facets.state.to; next++) years.push(next);
+            var option = baseOption('axis', byYear.title + '. ' + years.map(function (y) {
+                return y + ': ' + pubs.filter(function (p) { return p.year === y; }).length;
+            }).join('; '));
+            option.tooltip.axisPointer = { type: 'shadow' };
+            // The visible legend is HTML: it wraps to as many lines as a
+            // narrow screen needs instead of drawing over the plot.
+            option.legend = { show: false, selected: {} };
+            codes.forEach(function (code) { option.legend.selected[data.types[code]] = !hiddenTypes[code]; });
+            option.grid = { left: 40, right: 12, top: 12, bottom: 28 };
+            option.xAxis = categoryAxis(years.map(String));
+            option.yAxis = valueAxis();
+            option.series = codes.map(function (code) {
+                return {
+                    name: data.types[code],
+                    type: 'bar',
+                    stack: 'year',
+                    barMaxWidth: 64,
+                    itemStyle: { color: ns.typeColor(code), borderColor: ns.THEME.surface, borderWidth: 1 },
+                    emphasis: { focus: 'series' },
+                    data: years.map(function (year) {
+                        return pubs.filter(function (p) { return p.year === year && p.type === code; }).length;
+                    })
+                };
+            });
+            setOption(byYear, option, function (p) {
+                var year = Number(p.name);
+                var only = facets.state.from === year && facets.state.to === year;
+                facets.set(only ? { from: span.from, to: span.to } : { from: year, to: year });
+            });
+            ui.legend(byYear.legend, codes.map(function (code) {
+                return { key: code, label: data.types[code], color: ns.typeColor(code) };
+            }), {
+                hidden: hiddenTypes,
+                onToggle: function (code) { byYear.chart.dispatchAction({ type: 'legendToggleSelect', name: data.types[code] }); }
+            });
+        }
+        var allYears = data.publications.map(function (p) { return p.year; }).filter(Boolean);
+        var span = { from: Math.min.apply(null, allYears), to: Math.max.apply(null, allYears) };
+
+        function draw() {
+            var pubs = facets.filtered();
+            drawStats(pubs);
+            empty.hidden = pubs.length > 0;
+            grid.hidden = !pubs.length;
+            if (!pubs.length) return;
+
+            var typeCounts = count(pubs.map(function (p) { return [p.type]; }));
+            drawYears(pubs, typeCounts);
+
+            bars(byType, ranked(typeCounts, function (a, b) { return data.typeCodes.indexOf(a) - data.typeCodes.indexOf(b); })
+                .map(function (code) { return { label: data.types[code], value: typeCounts[code], color: ns.typeColor(code), id: code }; }),
+            function (code) {
+                var only = facets.state.types.length === 1 && facets.state.types[0] === code;
+                facets.set({ types: only ? [] : [code] });
+            });
+
+            if (byTopic) {
+                var topicCounts = count(pubs.map(function (p) { return p.cluster == null ? [] : [p.cluster]; }));
+                bars(byTopic, data.clusters.filter(function (c) { return topicCounts[c.id]; }).map(function (c) {
+                    return { label: (c.id + 1) + '. ' + c.label, full: c.terms.join(' · '), value: topicCounts[c.id], color: ns.clusterColor(c.id), id: c.id };
+                }), function (id) { facets.toggle('cluster', id); });
+            }
+
+            var keywordCounts = count(pubs.map(function (p) { return p.keywords; }));
+            bars(byKeyword, ranked(keywordCounts, function (a, b) { return a - b; }).slice(0, TOP).map(function (k) {
+                return { label: data.keywords[k].label, value: keywordCounts[k], color: ns.THEME.accent, id: Number(k) };
+            }), function (k) { facets.toggle('keyword', k); });
+
+            var authorCounts = count(pubs.map(function (p) { return p.authors; }));
+            bars(byAuthor, ranked(authorCounts, function (a, b) { return data.authors[a].label.localeCompare(data.authors[b].label); })
+                .slice(0, TOP).map(function (a) {
+                    return { label: data.authors[a].label, value: authorCounts[a], color: ns.COLORS[data.authors[a].ubt ? 0 : 1], id: Number(a) };
+                }), function (a) { facets.toggle('author', a); });
+            ui.legend(byAuthor.legend, AFFILIATIONS.map(function (label, i) { return { label: label, color: ns.COLORS[i] }; }));
+
+            listHead.textContent = 'Publications (' + pubs.length + ')';
+            ns.setChildren(listBody, [ns.pubList(pubs, 15)]);
         }
 
         draw();
-        wireClicks();
         facets.onChange(draw);
-        // One redraw per theme switch repaints every chart.
-        charts.year._rvRebuild = draw;
+        ns.trackRenderer(draw);
+        container.setAttribute('data-ready', 'true');
     }
 
     function init(container) {
