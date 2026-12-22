@@ -10,7 +10,7 @@ updates:
         patterns: ["*"]
 
   # requirements.txt and requirements-dev.txt. The EmbeddingGemma stack in
-  # requirements-model.txt is pinned to DREVisualizations' model contract
+  # requirements-model.txt and requirements-semantic.txt is pinned to DREVisualizations' model contract
   # (and the vector cache is keyed on the model revision, not on these
   # versions), so it is upgraded by hand. Ignoring it also stops security
   # PRs for those packages; Dependabot alerts still report them.
@@ -32,3 +32,18 @@ updates:
       - dependency-name: numba
       - dependency-name: scikit-learn
       - dependency-name: umap-learn
+
+  # Development tools for web/. ECharts is left out: its bundle in web/vendor
+  # and the notices change with it, so it is upgraded by hand (see README).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    assignees: [fmadore]
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: echarts
+      - dependency-name: esbuild

@@ -26,7 +26,7 @@ renderers to a site that reads static JSON instead.
 
 Copy the snippet from the overview page (`index.html` → *Embed a
 visualisation*), or click *Copy embed code* on any page to capture its current
-filters. A snippet is the iframe plus a short script that resizes it:
+filters, colours and selection. A snippet is the iframe plus a short script that resizes it:
 
 ```html
 <iframe src="https://PAGES-URL/semantic-map.html?year=2024-2026&theme=light"
@@ -68,14 +68,17 @@ include; browsers that cannot go full screen (iPhone Safari) hide it.
 | `type=article,preprint` | ERef type codes (`article`, `book_section`, `conference_item`, `working_paper`, `preprint`, `online`, `report`, `thesis`) or their labels |
 | `keyword=…` | A keyword label, or any spelling merged into it (`xai`, `explainable ai`, …) |
 | `author=…` | `Family, Given` or `Given Family`; case and accents are ignored |
-| `cluster=3` | Topic number as listed in the Topic filter (1-based); `topic=` also works |
+| `cluster=3` | Topic number as listed in the Topic filter (1-based); `topic=` also works. Numbers stay the same from one build to the next |
 | `color=type` / `color=cluster` | Semantic map colouring |
 | `color=type` / `color=group` | Network colouring |
-| `select=…` | Networks: open with this keyword or author selected |
+| `select=…` | Open with this keyword or author selected (networks), or this ERef id (semantic map) |
+| `small=1` / `small=0` | Networks: show or leave out the small groups that no link ties to the main network (left out by default for keywords) |
 | `theme=light` / `theme=dark` | Force a theme (default: follow the visitor's system setting) |
 | `header=0` | Hide the page title and introduction |
 | `controls=0` | Hide the facet bar and toolbars (a fixed view) |
 | `embed=1` | Embedded layout outside an iframe (set automatically inside one) |
+
+A value that matches nothing is ignored, and the facet bar says which one.
 
 ## Running locally
 
@@ -102,7 +105,7 @@ Then open <http://localhost:8000/>. (On Linux/macOS the venv path is
 
 `build` fetches the feed into `build/raw/`, embeds the publications (the model
 downloads from Hugging Face on first use; about 1.5 GB) and writes `dist/`.
-The first run embeds all 196 publications in a few minutes on a CPU. Later runs
+The first run embeds all the publications (202 in December 2026) in a few minutes on a CPU. Later runs
 reuse `build/cache/embeddings.json` and only embed new or edited records.
 
 - `--offline` reuses the last downloaded feed.
@@ -110,8 +113,42 @@ reuse `build/cache/embeddings.json` and only embed new or edited records.
 - `--skip-embeddings` builds without the model stack (`requirements.txt`
   only): no semantic map and no topic filter.
 - `--out DIR` writes elsewhere (CI writes `public/`).
+- `--previous URL_OR_DIR` names the site whose topics and map to continue. By
+  default that is the published site when the feed is downloaded, and none
+  otherwise.
+- `--fresh` starts new topics and a new layout. Topic numbers change, so
+  embeds with `cluster=` need checking afterwards.
+- `--allow-shrink` accepts a feed with over a fifth fewer publications than
+  the published site. Without it the build stops, because a feed cut short
+  would otherwise replace the site.
 
-Checks: `pytest`, `ruff check .`, `ruff format --check .`.
+### Checks
+
+```bash
+ruff check . && ruff format --check . && pytest
+```
+
+The web pages have their own checks, which need Node 22. The site itself uses
+no npm package at run time.
+
+```bash
+npm ci
+```
+
+```bash
+npm run lint && npm test
+```
+
+```bash
+python -m tests.fixture_site build/fixture-site && npx playwright install chromium && npm run test:e2e
+```
+
+- `tests/*.py`: the pipeline, including a whole build of a small made-up
+  corpus with a stand-in for the model (`tests/fixture_site.py`).
+- `tests/js/`: the scripts without page code (`core.js`, `graph-model.js`, and
+  the URL parsing in `facets.js`), in Node.
+- `tests/e2e/`: that made-up site in Chromium: every page loads, filters,
+  recovers from a failed download, fits a phone and passes axe.
 
 ## Pipeline
 
@@ -126,8 +163,11 @@ Checks: `pytest`, `ruff check .`, `ruff format --check .`.
      merges the remaining variants (XAI, LLMs, AI, GenAI, HCI…) and drops
      genre words (essay, workshop…). Edit it and rebuild; each label's
      merged spellings are listed in `dist/data/report.json`.
-   - Authors are grouped by GND id, then by name. An initial-only given name
-     joins the one person of that surname it can abbreviate.
+   - Authors are grouped by GND id, then by name; "Schoeffer" and "Schöffer"
+     are the same name. Initials join the one person of that surname they can
+     abbreviate. [`config/author_aliases.json`](config/author_aliases.json)
+     merges what no rule can, such as a misspelt name. The merges are listed
+     in `dist/data/report.json` under `mergedAuthors`.
    - A record that an ERef `succeeds` field marks as superseded is dropped.
 3. **Embed** (`rais/embeddings.py`): the same model contract as
    DREVisualizations (`docs/SEMANTIC_EMBEDDINGS.md`).
@@ -135,13 +175,17 @@ Checks: `pytest`, `ruff check .`, `ruff format --check .`.
      task prefix `task: sentence similarity | query: `, unit-L2 vectors.
    - Card: `Title`, `Type`, `Keywords`, `Abstract`, within 900 words.
      Records whose own text is under 100 characters are low-signal: they
-     are drawn faint and never recommended.
-   - Then UMAP (15 neighbours, min_dist 0.1, cosine, seed 42), k-means
-     topics (√(n/2), capped at 8 so each topic has its own colour), and the
-     top-8 cosine neighbours.
-   - Topic names are generated from each group's most distinctive keywords
-     (class-based TF-IDF), topped up with title words.
-4. **Networks** (`rais/networks.py`): keyword co-occurrence and co-authorship.
+     are drawn faint, belong to no topic and are never recommended.
+4. **Map and topics** (`rais/semantic.py`): UMAP (15 neighbours, min_dist
+   0.1, cosine, seed 42), k-means topics (√(n/2), capped at 8 so each topic
+   has its own colour), and the top-8 cosine neighbours.
+   - Both continue from the published site: k-means starts from the topics
+     there and UMAP from the positions there. A new publication joins the
+     map instead of reshuffling it, and `cluster=3` keeps its meaning.
+   - Topic names are each group's two most distinctive keywords (class-based
+     TF-IDF), topped up with title words. Names can change while numbers do
+     not.
+5. **Networks** (`rais/networks.py`): keyword co-occurrence and co-authorship.
    - Each connected component is laid out with ForceAtlas2, and the
      components are packed in rings around the largest one. Positions are
      projected to pseudo lng/lat for MapLibre, as in the AMIRA Entity
@@ -149,18 +193,20 @@ Checks: `pytest`, `ruff check .`, `ruff format --check .`.
    - Louvain groups (seed 42); groups under 4 members stay grey.
    - Every node and edge lists its publications, so the facets recount
      sizes and weights in the browser without moving the layout.
-5. **Site** (`rais/__main__.py`): copies `web/` and writes `dist/data/*.json`
-   and `dist/data/report.json`, which has counts, merges, topic names and
+6. **Site** (`rais/site.py`): copies `web/`, fills in the navigation, footer,
+   link-preview tags and overview thumbnails (`{{nav}}` and the like in the
+   HTML), and writes `dist/data/*.json`. Abstracts are used for the map but
+   not published. `dist/data/report.json` has counts, merges, topic names and
    file sizes.
 
 ## Deployment (GitHub Pages)
 
 The site is published at <https://fmadore.github.io/RAIS-Publications/>.
-[`.github/workflows/pages.yml`](.github/workflows/pages.yml) has three jobs:
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml) has four jobs:
 
-- **`test`** runs on every push and pull request: ruff and pytest, without
-  the model.
-- **`build`** runs after `test` on `main`: on a push, every Monday, and on a
+- **`test`** and **`test-web`** run on every push and pull request: the
+  checks above, without the model.
+- **`build`** runs after them on `main`: on a push, every Monday, and on a
   manual *Actions → Pages → Run workflow*. It installs the model stack and
   builds into `public/`.
 - **`deploy`** publishes `public/` to GitHub Pages.
@@ -171,15 +217,20 @@ and the vector cache, keyed on the model revision. A scheduled run therefore
 downloads nothing large and embeds only what changed. The model is open, so
 no token is needed.
 
-[`.gitlab-ci.yml`](.gitlab-ci.yml) does the same on GitLab Pages, if the
-project moves back there.
+[`.gitlab-ci.yml`](.gitlab-ci.yml) does the same on GitLab Pages, without the
+browser tests, if the project moves back there.
 
 ## Updating the vendored libraries
 
-`python scripts/vendor_libs.py` downloads the pinned ECharts and MapLibre
-releases from npm and checks each tarball against the registry's sha512
-integrity before extracting it. To upgrade, bump the versions in the script,
-re-run it, and update the hashes in `THIRD_PARTY_NOTICES`.
+`python scripts/vendor_libs.py` downloads MapLibre and the ECharts licence
+texts from npm and checks each tarball against the registry's sha512 integrity
+before extracting it. ECharts itself is a bundle of only the parts the pages
+use, listed in `scripts/echarts.entry.mjs` and built by
+`npm run vendor:echarts`.
+
+To upgrade, bump the versions in the script (and, for ECharts, in
+`package.json`), run both, and update the hashes in `THIRD_PARTY_NOTICES`. The
+tests check that they agree.
 
 ## Licence
 

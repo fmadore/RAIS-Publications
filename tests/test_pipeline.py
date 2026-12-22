@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
+import zlib
 
 import numpy as np
-import pytest
 
-from rais import embeddings
+from rais import embeddings, semantic
 from rais.__main__ import main
 from rais.ep3 import parse_feed
 from rais.networks import build_network, coauthor_network, keyword_network
@@ -76,7 +76,7 @@ class FakeEmbedder:
         FakeEmbedder.calls += len(texts)
         rows = []
         for text in texts:
-            rng = np.random.default_rng(abs(hash(text)) % 2**32)
+            rng = np.random.default_rng(zlib.crc32(text.encode()))
             v = rng.normal(size=embeddings.OUTPUT_DIMS).astype(np.float32)
             rows.append(v / np.linalg.norm(v))
         return np.asarray(rows)
@@ -113,18 +113,9 @@ def test_similar_skips_low_signal_and_identical():
     matrix[1] = matrix[0]
     matrix[2] = (matrix[0] + matrix[2]) / np.sqrt(2)
     matrix[3] = matrix[0]
-    result = embeddings.similar(cards, matrix)
+    result = semantic.similar(cards, matrix)
     assert "4" not in result
     assert [n[0] for n in result["1"]] == [3]
-
-
-def test_projection_and_clusters():
-    pytest.importorskip("umap")
-    rng = np.random.default_rng(0)
-    matrix = rng.normal(size=(40, 16)).astype(np.float32)
-    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
-    coords, clusters = embeddings.project_and_cluster(matrix)
-    assert coords.shape == (40, 2) and len(set(clusters.tolist())) == embeddings.cluster_count(40)
 
 
 def test_networks_carry_publications(feed_xml):
@@ -137,6 +128,12 @@ def test_networks_carry_publications(feed_xml):
     assert len(edge[2]) == 2
     assert all(-60 <= n[3] <= 60 and -40 <= n[4] <= 40 for n in net["nodes"])
     assert keyword_network(data)["nodes"]
+
+
+def test_components_are_numbered_largest_first():
+    net = build_network([[0, 1], [2, 3, 4], [0, 1]], list("abcde"), [0] * 5, ["Keyword"])
+    assert {n[0]: n[8] for n in net["nodes"]} == {"a": 1, "b": 1, "c": 0, "d": 0, "e": 0}
+    assert net["meta"]["componentCount"] == 2
 
 
 def test_build_network_ranks_hubs_first():
