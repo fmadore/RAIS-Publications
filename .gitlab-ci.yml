@@ -57,7 +57,8 @@ pages:
   timeout: 2h
   script:
     - pip install -r requirements-model.txt
-    - python -m rais build --out public
+    # Topics continue from the map this project last published.
+    - python -m rais build --out public --previous "$CI_PAGES_URL"
     - cat public/data/report.json
   artifacts:
     paths:

@@ -1,9 +1,9 @@
 /**
- * window.RV — the small subset of DREVisualizations' dashboard-core.js
- * (ns.* helpers) that the ported semantic-map and entity-graph renderers
- * call, re-implemented for a static site with no Omeka behind it, plus the
- * page plumbing every visualisation shares: ?theme=, embed detection, the
- * iframe auto-resize reporter, data loading and the publication list.
+ * window.RV, part two: the page plumbing every visualisation shares: the URL
+ * parameters, ?theme=, embed detection, the iframe auto-resize reporter, data
+ * loading, the chart and map wrappers and the publication list. With core.js
+ * it re-implements the small subset of DREVisualizations' dashboard-core.js
+ * that the ported renderers call.
  *
  * Copyright (C) the DREVisualizations authors and contributors.
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,14 +15,37 @@
     var root = document.documentElement;
     ns.params = new URLSearchParams(window.location.search);
 
+    /**
+     * Set (or, with null, drop) URL parameters. ns.params is the state; the
+     * address bar follows where the browser lets it (a sandboxed iframe may
+     * not rewrite its own URL).
+     */
+    ns.setParams = function (patch) {
+        Object.keys(patch).forEach(function (key) {
+            if (patch[key] == null) ns.params.delete(key); else ns.params.set(key, patch[key]);
+        });
+        var qs = ns.params.toString();
+        try {
+            window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+        } catch { /* sandboxed frame */ }
+    };
+    /** This page with its current filters, colouring and selection. */
+    ns.pageUrl = function () {
+        var url = new URL(window.location.href);
+        var params = new URLSearchParams(ns.params);
+        params.delete('embed');
+        url.search = params.toString();
+        url.hash = '';
+        return url.href;
+    };
+
     /* ------------------------------------------------------------------ */
     /*  Page mode: theme, embed, controls                                  */
     /* ------------------------------------------------------------------ */
 
     var theme = (ns.params.get('theme') || '').toLowerCase();
     if (theme === 'light' || theme === 'dark') root.setAttribute('data-theme', theme);
-    var inFrame = false;
-    try { inFrame = window.self !== window.top; } catch (e) { inFrame = true; }
+    var inFrame = window.self !== window.top;
     ns.embedded = inFrame || ns.params.get('embed') === '1';
     if (ns.embedded) root.classList.add('is-embedded');
     if (ns.params.get('controls') === '0') root.classList.add('no-controls');
@@ -41,12 +64,10 @@
 
     ns.THEME = {};
     ns.COLORS = [];
-    ns.HALO = ns.COLORS;
     ns.readTheme = function () {
         var css = getComputedStyle(root);
         function v(name) { return css.getPropertyValue(name).trim(); }
-        ns._darkMode = isDark();
-        root.classList.toggle('is-dark', ns._darkMode);
+        root.classList.toggle('is-dark', isDark());
         var t = ns.THEME;
         t.bg = v('--bg');
         t.surface = v('--surface');
@@ -66,18 +87,24 @@
 
     var renderers = [];
     /** Re-run `fn` after the theme tokens change (OS light/dark switch). */
-    ns.trackRenderer = function (_container, fn) { renderers.push(fn); };
+    ns.trackRenderer = function (fn) { renderers.push(fn); };
     function onThemeChange() {
         ns.readTheme();
-        renderers.forEach(function (fn) { try { fn(); } catch (e) { console.error(e); } });
+        renderers.forEach(function (fn) { fn(); });
     }
     if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', onThemeChange);
 
-    ns.withAlpha = function (color, alpha) {
-        var m = /^#?([0-9a-f]{6})$/i.exec(String(color).trim());
-        if (!m) return color;
-        var n = parseInt(m[1], 16);
-        return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+    ns.stacked = function () { return window.matchMedia('(max-width: 760px)').matches; };
+    /**
+     * On a phone the side panel stacks under the map, below the fold, so a
+     * tap would change nothing visible: bring the panel (or, going back, the
+     * map) into view. Does nothing where both are side by side.
+     */
+    ns.revealStacked = function (target) {
+        if (!ns.stacked()) return;
+        var top = target.getBoundingClientRect().top;
+        if (top >= 0 && top < window.innerHeight * 0.6) return;
+        target.scrollIntoView({ behavior: ns.prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     };
     ns.prefersReducedMotion = function () {
         return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -97,37 +124,13 @@
         while (parent.firstChild) parent.removeChild(parent.firstChild);
         (children || []).forEach(function (child) { if (child) parent.appendChild(child); });
     };
-    // English only: the key is kept so the ported renderers read unchanged.
-    ns.t = function (_key, fallback) { return fallback; };
-    ns.locale = 'en';
-    ns.fill = function (template, values) {
-        return String(template).replace(/\{(\w+)\}/g, function (all, key) {
-            return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : all;
-        });
-    };
-    ns.formatNumber = function (n) { return Number(n).toLocaleString('en'); };
-    ns.plural = function (n, _key, one, many, withNumber) {
-        var word = n === 1 ? one : many;
-        return withNumber ? ns.formatNumber(n) + ' ' + word : word;
-    };
-    ns.fold = function (text) {
-        return String(text || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
-    };
-    ns.escapeHtml = function (text) {
-        return String(text == null ? '' : text).replace(/[&<>"']/g, function (c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-        });
-    };
-    ns.truncateLabel = function (text, max) {
-        text = String(text || '');
-        return text.length > max ? text.slice(0, max - 1) + '…' : text;
-    };
-
     ns.ICONS = {
         reset: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
         save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
         csv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>',
         expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
+        plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>',
+        minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
         collapse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>'
     };
     ns.iconButton = function (svg, label, title) {
@@ -146,7 +149,6 @@
      * (iPhone Safari, an iframe without allowfullscreen).
      */
     ns.fullscreenButton = function () {
-        var root = document.documentElement;
         if (!document.fullscreenEnabled || !root.requestFullscreen) return null;
         var b = ns.iconButton(ns.ICONS.expand, 'Full screen');
         function sync() {
@@ -161,30 +163,6 @@
         });
         document.addEventListener('fullscreenchange', sync);
         return b;
-    };
-
-    /** Shared arrow-key walk (DREVisualizations core/graph-walk.js). */
-    ns.graphStep = function (key, order, focus, walk, neighbours) {
-        var at = focus == null ? -1 : order.indexOf(focus);
-        var dir;
-        if (key === 'ArrowRight' || key === 'ArrowLeft') {
-            dir = key === 'ArrowRight' ? 1 : -1;
-            walk.hub = order[(at + dir + order.length) % order.length];
-            walk.cursor = -1;
-            return walk.hub;
-        }
-        if (key === 'ArrowDown' || key === 'ArrowUp') {
-            dir = key === 'ArrowDown' ? 1 : -1;
-            if (walk.hub == null) walk.hub = focus == null ? order[0] : focus;
-            var nb = neighbours(walk.hub);
-            if (!nb.length) {
-                walk.hub = order[(at + dir + order.length) % order.length];
-                return walk.hub;
-            }
-            walk.cursor = (walk.cursor + dir + nb.length) % nb.length;
-            return nb[walk.cursor];
-        }
-        return null;
     };
 
     /* ------------------------------------------------------------------ */
@@ -216,7 +194,7 @@
             ns.setChildren(container, [box]);
         }
         return {
-            loading: function () { show('rv-loading', 'Loading…'); },
+            loading: function () { container.setAttribute('aria-busy', 'true'); show('rv-loading', 'Loading…'); },
             ready: function () { container.setAttribute('aria-busy', 'false'); },
             empty: function (text) { show('rv-loading', text); },
             unavailable: function (text) { show('rv-error', text); },
@@ -236,6 +214,9 @@
                 // vendored under a .js name, so it is named explicitly.
                 window.maplibregl = mod;
                 if (typeof mod.setWorkerUrl === 'function') mod.setWorkerUrl(ns.asset('vendor/maplibre-gl-worker.js'));
+            }).catch(function (error) {
+                libPromises.maplibre = null;
+                throw error;
             });
             work.push(libPromises.maplibre);
         }
@@ -252,7 +233,6 @@
     ns.initChart = function (element) {
         var chart = window.echarts.init(element, null, { renderer: 'canvas' });
         if (window.ResizeObserver) new ResizeObserver(function () { chart.resize(); }).observe(element);
-        ns.trackRenderer(element, function () { if (chart._rvRebuild) chart._rvRebuild(); });
         return chart;
     };
 
@@ -261,28 +241,19 @@
     ns.createMap = function (options) { return new window.maplibregl.Map(options); };
     ns.navControl = function () { return new window.maplibregl.NavigationControl({ showCompass: false }); };
     ns.mapPopup = function (options) { return new window.maplibregl.Popup(options); };
-    ns.moveHover = function (map, source, previous, next) {
-        if (previous != null) map.setFeatureState({ source: source, id: previous }, { hover: false });
-        if (next != null) map.setFeatureState({ source: source, id: next }, { hover: true });
-        return next;
-    };
-    ns.mapPng = function (map) {
-        try { return map.getCanvas().toDataURL('image/png'); } catch (e) { return null; }
-    };
 
-    ns.downloadCsv = function (rows, name) {
-        var text = '﻿' + rows.map(function (row) {
-            return row.map(function (cell) {
-                var s = cell == null ? '' : String(cell);
-                return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-            }).join(',');
-        }).join('\r\n');
+    ns.download = function (href, name) {
         var a = ns.el('a');
-        a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
-        a.download = name + '.csv';
+        a.href = href;
+        a.download = name;
         document.body.appendChild(a);
         a.click();
-        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+        a.remove();
+    };
+    ns.downloadCsv = function (rows, name) {
+        var url = URL.createObjectURL(new Blob([ns.csv(rows)], { type: 'text/csv;charset=utf-8' }));
+        ns.download(url, name + '.csv');
+        setTimeout(function () { URL.revokeObjectURL(url); }, 0);
     };
 
     ns.copyToClipboard = function (text) {
@@ -293,30 +264,14 @@
         ta.style.left = '-9999px';
         document.body.appendChild(ta);
         ta.select();
-        try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+        var done = document.execCommand('copy');
         ta.remove();
-        return Promise.resolve();
+        return done ? Promise.resolve() : Promise.reject(new Error('Copying is not allowed here'));
     };
 
     /* ------------------------------------------------------------------ */
     /*  Embedding: iframe snippet + auto-resize                            */
     /* ------------------------------------------------------------------ */
-
-    // The host-side half of the auto-resize: paste once per page. Guarded, so
-    // several snippets on one page install one listener. The escaped <\/script>
-    // keeps a copied snippet from closing an inline <script> on the host page.
-    /* eslint-disable no-useless-escape */
-    ns.embedListener = "<script>(function(){if(window.__raisEmbedResize)return;window.__raisEmbedResize=1;"
-        + "window.addEventListener('message',function(e){if(!e.data||e.data.type!=='rais-embed-height')return;"
-        + "var f=document.getElementsByTagName('iframe');for(var i=0;i<f.length;i++){"
-        + "if(f[i].contentWindow===e.source){f[i].style.height=e.data.height+'px';}}});})();<\/script>";
-    /* eslint-enable no-useless-escape */
-
-    ns.embedSnippet = function (src, title, height) {
-        var px = Math.max(1, Math.round(Number(height) || 700));
-        return '<iframe src="' + ns.escapeHtml(src) + '" title="' + ns.escapeHtml(title || '') + '"'
-            + ' loading="lazy" allowfullscreen style="width:100%;border:0;height:' + px + 'px"></iframe>\n' + ns.embedListener;
-    };
 
     // The embed's half: post the document height whenever it changes.
     if (inFrame && window.parent) {
@@ -338,13 +293,16 @@
     /*  Publications                                                       */
     /* ------------------------------------------------------------------ */
 
-    /** Load publications.json once and index it. */
+    /** Load publications.json once and index it; a failure can be retried. */
     ns.loadPublications = function () {
         ns._pubs = ns._pubs || ns.fetchJson('data/publications.json').then(function (data) {
             data.typeCodes = Object.keys(data.types);
             data.publications.forEach(function (p, i) { p.index = i; });
             ns.data = data;
             return data;
+        }).catch(function (error) {
+            ns._pubs = null;
+            throw error;
         });
         return ns._pubs;
     };
@@ -368,13 +326,21 @@
         return names.join('; ');
     };
 
-    ns.pubItem = function (pub) {
-        var li = ns.el('li');
-        var a = ns.el('a', 'pub-title', pub.title);
+    // ERef's ISO 639-2 codes → the lang attribute, for titles that are not
+    // in the page's English.
+    var LANG = { ger: 'de', deu: 'de', fre: 'fr', fra: 'fr', spa: 'es', ita: 'it' };
+    /** The title as a link to ERef, marked with its language. */
+    ns.pubLink = function (pub, className) {
+        var a = ns.el('a', className, pub.title);
         a.href = pub.url;
         a.target = '_blank';
         a.rel = 'noopener';
-        li.appendChild(a);
+        if (LANG[pub.language]) a.lang = LANG[pub.language];
+        return a;
+    };
+    ns.pubItem = function (pub) {
+        var li = ns.el('li');
+        li.appendChild(ns.pubLink(pub, 'pub-title'));
         var meta = [ns.authorNames(pub, 4), pub.year, pub.venue, ns.data.types[pub.type]].filter(Boolean);
         li.appendChild(ns.el('div', 'pub-meta', meta.join(' · ')));
         return li;

@@ -1,4 +1,4 @@
-"""Vendor the two browser libraries into web/vendor/ from their npm tarballs.
+"""Vendor MapLibre and the ECharts licence texts into web/vendor/ from npm.
 
 Self-hosted rather than CDN-loaded, so an embedded page makes no third-party
 request. Each tarball is checked against the sha512 integrity the npm
@@ -9,6 +9,10 @@ MapLibre 6 ships ES modules only, as ``.mjs``. Some static servers do not
 type ``.mjs`` as JavaScript and browsers refuse such a module, so the two
 self-contained builds are copied under ``.js`` names, byte for byte (the
 same rename DREVisualizations' scripts/vendor-maplibre.mjs does).
+
+ECharts itself is a custom bundle of the parts the pages use, half the size
+of the full build: ``npm ci && npm run vendor:echarts`` makes it from the
+version pinned in package.json, which must match ECHARTS_VERSION here.
 
 Usage: python scripts/vendor_libs.py
 """
@@ -26,11 +30,11 @@ from pathlib import Path
 import requests
 
 VENDOR = Path(__file__).resolve().parents[1] / "web" / "vendor"
+ECHARTS_VERSION = "6.1.0"
 PACKAGES = {
     "echarts": (
-        "6.1.0",
+        ECHARTS_VERSION,
         {
-            "package/dist/echarts.min.js": "echarts.min.js",
             "package/LICENSE": "echarts.LICENSE.txt",
             "package/NOTICE": "echarts.NOTICE.txt",
         },

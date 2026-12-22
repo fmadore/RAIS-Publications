@@ -6,29 +6,24 @@
   <title>Publications dashboard · RAIS publications</title>
   <meta name="description" content="RAIS publications by year, type, topic, keyword and author.">
   <link rel="stylesheet" href="assets/css/rais.css">
+{{head}}
+  <link rel="preload" href="data/publications.json" as="fetch" crossorigin>
 </head>
 <body>
   <main class="page">
     <header class="page-header">
       <h1>Publications dashboard</h1>
-      <nav class="page-nav" aria-label="Visualisations">
-        <a href="index.html">Overview</a>
-        <a href="semantic-map.html">Semantic map</a>
-        <a href="keyword-network.html">Keyword network</a>
-        <a href="coauthor-network.html">Co-author network</a>
-        <a href="dashboard.html" aria-current="page">Dashboard</a>
-      </nav>
+{{nav}}
     </header>
     <p class="page-intro">RAIS publications by year, type, topic, keyword and author. Click any bar to filter every chart and the list below.</p>
     <div data-rv="dashboard"></div>
-    <footer class="page-footer">
-      Data: <a href="https://eref.uni-bayreuth.de/" target="_blank" rel="noopener">ERef Bayreuth</a>, RAIS division export, rebuilt on a schedule ·
-      <a href="data/report.json">build report</a>
-    </footer>
+{{footer}}
   </main>
-  <script src="vendor/echarts.min.js"></script>
+  <script src="vendor/echarts.custom.min.js"></script>
+  <script src="assets/js/core.js"></script>
   <script src="assets/js/rv-shim.js"></script>
   <script src="assets/js/facets.js"></script>
+  <script src="assets/js/widgets.js"></script>
   <script src="assets/js/dashboard.js"></script>
 </body>
 </html>

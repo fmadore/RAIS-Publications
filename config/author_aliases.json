@@ -1,0 +1,11 @@
+{
+  "_comment": "Author names in ERef are free text. People are grouped by GND id, then by name (case, accents and a transliterated umlaut aside: Schöffer = Schoeffer), and an initial-only given name joins the one person it can abbreviate. 'aliases' merges what those rules cannot: the key is the 'Family, Given' to show, the list holds the other spellings.",
+  "aliases": {
+    "Püschel, Gerhard P.": [
+      "Püschel, Gerhard"
+    ],
+    "Spitzer, Philipp": [
+      "Spritzer, Philipp"
+    ]
+  }
+}

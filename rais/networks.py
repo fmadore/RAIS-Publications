@@ -60,13 +60,17 @@ def _project(pos: dict[int, Any]) -> dict[int, tuple[float, float]]:
     }
 
 
+def _components(graph: nx.Graph) -> list[list[int]]:
+    """Connected components, largest first."""
+    return sorted((sorted(c) for c in nx.connected_components(graph)), key=lambda c: (-len(c), c[0]))
+
+
 def _layout(graph: nx.Graph) -> dict[int, tuple[float, float]]:
     """ForceAtlas2 per connected component, then the components packed in
     rings around the largest one. One FA2 run over the whole graph pushes
     the small components far out and squeezes the main one into a dot."""
-    components = sorted((sorted(c) for c in nx.connected_components(graph)), key=lambda c: (-len(c), c[0]))
     shapes = []
-    for members in components:
+    for members in _components(graph):
         if len(members) == 2:
             local = {members[0]: (-1.0, 0.0), members[1]: (1.0, 0.0)}
         else:
@@ -139,6 +143,10 @@ def build_network(
         for node in members:
             community_of[node] = index
 
+    # Component 0 is the largest; the page can leave the small ones out.
+    components = _components(graph)
+    component_of = {node: i for i, members in enumerate(components) for node in members}
+
     strength = dict(graph.degree(weight="weight"))
     order = sorted(graph.nodes, key=lambda n: (-strength[n], -len(node_pubs[n]), labels[n]))
     rank = {node: i for i, node in enumerate(order)}
@@ -154,6 +162,7 @@ def build_network(
             rank[node],
             node_pubs[node],
             node,
+            component_of[node],
         ]
         for node in order
     ]
@@ -166,12 +175,13 @@ def build_network(
     isolated = sorted({n for g in groups for n in g} - set(graph.nodes))
     return {
         "types": type_names,
-        # [label, type, community, lng, lat, rank, publication indices, entity index]
+        # [label, type, community, lng, lat, rank, publication indices, entity index, component]
         "nodes": nodes,
         # [source, target, publication indices]
         "edges": edges,
         "meta": {
             "communityCount": kept,
+            "componentCount": len(components),
             "bounds": [min(lngs), min(lats), max(lngs), max(lats)],
             "layout": {
                 "algorithm": "ForceAtlas2 per component, packed in rings",

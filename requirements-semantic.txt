@@ -1,0 +1,5 @@
+# Topics and layout of the semantic map, apart from the model that makes the
+# vectors. Small enough for the tests to run the real thing.
+numba==0.68.0
+scikit-learn==1.9.1
+umap-learn==0.5.12

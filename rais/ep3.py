@@ -9,32 +9,21 @@ come from ``<item><name><family>/<given></name>`` lists with their GND id.
 from __future__ import annotations
 
 import re
-import time
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-import requests
-
 from . import EPRINT_URL, FEED_URL
+from .http import get
 
 EP3_NS = {"ep": "http://eprints.org/ep2/data/2.0"}
 SPACE_RE = re.compile(r"\s+")
 YEAR_RE = re.compile(r"^(\d{4})")
-USER_AGENT = "rais-publications/0.1 (+https://github.com/fmadore/RAIS-Publications)"
 
 
-def fetch_feed(path: Path, url: str = FEED_URL, attempts: int = 4) -> Path:
-    """Download the export to ``path``; a GET is idempotent, so retry it."""
-    for attempt in range(1, attempts + 1):
-        try:
-            response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=120)
-            response.raise_for_status()
-            break
-        except requests.RequestException:
-            if attempt == attempts:
-                raise
-            time.sleep(3 * attempt)
+def fetch_feed(path: Path, url: str = FEED_URL) -> Path:
+    """Download the export to ``path``."""
+    response = get(url)
     # Fail closed on an empty or truncated export rather than publishing an
     # empty site: parse before replacing the previous copy.
     root = ET.fromstring(response.content)
