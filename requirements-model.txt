@@ -8,5 +8,5 @@
 torch==2.14.1+cpu
 torchvision==0.29.1+cpu
 pillow==13.0.0
-transformers==5.21.0
+transformers==5.25.1
 sentence-transformers==6.2.0
